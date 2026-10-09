@@ -7,8 +7,10 @@ import { toast } from "sonner";
 import EnhancedInquiryForm from "@/features/contact/components/EnhancedInquiryForm";
 import VoiceDemoModal from "@/features/voice/components/VoiceDemoModal";
 import { sendContactEmail } from "@/features/contact/services/emailService";
+import { useNavigate } from "react-router-dom";
 
 const Index = () => {
+  const navigate = useNavigate();
   const [formData, setFormData] = useState({
     name: "",
     email: "",
@@ -17,7 +19,7 @@ const Index = () => {
   });
 
   const [showEnhancedForm, setShowEnhancedForm] = useState(false);
-  const [showVoiceDemo, setShowVoiceDemo] = useState(false);
+  const [showVoiceDemo, setShowVoiceDemo] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -72,7 +74,7 @@ const Index = () => {
                 variant="outline" 
                 size="lg" 
                 className="border-blue-600 text-blue-600 hover:bg-blue-50 px-8 py-4 text-lg"
-                onClick={() => setShowVoiceDemo(true)}
+                onClick={() => navigate('/workspace')}
               >
                 See Demo
               </Button>

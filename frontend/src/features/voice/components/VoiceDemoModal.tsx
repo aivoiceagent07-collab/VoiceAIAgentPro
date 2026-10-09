@@ -2,6 +2,10 @@ import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent } from "@/shared/components/ui/card";
 import { useState, useRef, useEffect } from "react";
 import { toast } from "sonner";
+import { RealtimeClient } from "../../realtime/RealtimeClient";
+import { AudioRecorder } from "../../realtime/AudioRecorder";
+import { AudioPlayer } from "../../realtime/AudioPlayer";
+import { agentApi } from "../../agent/api/agentApi";
 
 interface VoiceDemoModalProps {
   onClose: () => void;
@@ -13,151 +17,187 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
   const [state, setState] = useState<DemoState>("IDLE");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [messages, setMessages] = useState<{role: string, content: string}[]>([]);
-  const messagesRef = useRef<{role: string, content: string}[]>([]);
   const sessionIdRef = useRef<string | null>(null);
   
-  useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
-
   const [volume, setVolume] = useState<number>(0);
   
   const isContinuousRef = useRef(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<BlobPart[]>([]);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const lastSpokeTimeRef = useRef<number>(Date.now());
-  const isSpeakingRef = useRef<boolean>(false);
   const animationFrameRef = useRef<number>(0);
-  const audioPlaybackRef = useRef<HTMLAudioElement | null>(null);
 
-  // Setup loop
+  const realtimeClientRef = useRef<RealtimeClient | null>(null);
+  const audioRecorderRef = useRef<AudioRecorder | null>(null);
+  const audioPlayerRef = useRef<AudioPlayer | null>(null);
+
+  // Audio Generation Refs
+  const currentAudioGenerationRef = useRef<number>(0);
+  const activePlaybackGenerationRef = useRef<number>(0);
+  const closingPlaybackCompletionSentRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const originalClose = WebSocket.prototype.close;
+    WebSocket.prototype.close = function(...args) {
+        console.trace("[WS_LIFECYCLE_INTERCEPTOR] WebSocket closed by frontend!", args);
+        return originalClose.apply(this, args);
+    };
+
+    const client = new RealtimeClient();
+    const player = new AudioPlayer();
+    
+    client.onBargeIn = () => {
+       currentAudioGenerationRef.current += 1;
+       activePlaybackGenerationRef.current = -1; // Invalidate current playback generation
+       closingPlaybackCompletionSentRef.current = false;
+       player.clear();
+       player.setPlaybackContext("NORMAL", currentAudioGenerationRef.current);
+       setState("LISTENING");
+    };
+    
+    player.onPlaybackStateChange = (isPlaying, purpose, generation) => {
+       if (!isPlaying) {
+           if (purpose === "CLOSING") {
+               console.log(`[AUDIO_LIFECYCLE] CLOSING_PLAYBACK_COMPLETE generation=${generation}`);
+               if (activePlaybackGenerationRef.current === generation && !closingPlaybackCompletionSentRef.current) {
+                   console.log(`[CLOSING_TRACE] SENDING_CLOSING_PLAYBACK_COMPLETE timestamp=${performance.now()}`);
+                   client.sendClosingPlaybackComplete();
+                   closingPlaybackCompletionSentRef.current = true;
+               }
+           } else {
+               console.log(`[AUDIO_LIFECYCLE] NORMAL_PLAYBACK_COMPLETE generation=${generation}`);
+           }
+           setState(prev => {
+               console.log(`[VOICE_STATE] ${prev} -> ${prev === "RESPONDING" ? "LISTENING" : prev} reason=playback_complete`);
+               return prev === "RESPONDING" ? "LISTENING" : prev;
+           });
+       }
+    };
+    
+    client.onClosingAudioComplete = () => {
+        const currentGen = currentAudioGenerationRef.current;
+        console.log(`[CLOSING_TRACE] RECEIVED_CLOSING_AUDIO_COMPLETE isPlaying=${player.isPlaying()} timestamp=${performance.now()}`);
+        player.markCurrentPlaybackAsClosing(currentGen);
+        if (!player.isPlaying()) {
+            if (!closingPlaybackCompletionSentRef.current) {
+                console.log(`[CLOSING_TRACE] SENDING_CLOSING_PLAYBACK_COMPLETE timestamp=${performance.now()}`);
+                client.sendClosingPlaybackComplete();
+                closingPlaybackCompletionSentRef.current = true;
+            }
+        } else {
+            console.log(`[CLOSING_TRACE] WAITING_FOR_PLAYBACK`);
+        }
+    };
+    
+    client.onTranscript = (role, text) => {
+       if (text && text.trim() !== "" && text !== "[Silence]") {
+           setMessages(prev => [...prev, {role, content: text}]);
+           if (role === 'user') {
+              currentAudioGenerationRef.current += 1;
+              activePlaybackGenerationRef.current = currentAudioGenerationRef.current;
+              closingPlaybackCompletionSentRef.current = false;
+              player.setPlaybackContext("NORMAL", currentAudioGenerationRef.current);
+              setState("PROCESSING");
+           }
+       }
+    };
+    
+    client.onAudioEcho = (pcmData) => {
+       if (activePlaybackGenerationRef.current !== currentAudioGenerationRef.current) {
+           // Discard stale audio from invalidated generation
+           return;
+       }
+       setState("RESPONDING");
+       player.playChunk(pcmData);
+    };
+    
+    client.onError = (code, msg) => {
+       console.error("Realtime error:", code, msg);
+       setErrorMsg(msg);
+       setState("ERROR");
+       stopInteraction(true);
+    };
+    
+    client.onDisconnected = () => {
+       stopInteraction(true);
+    };
+
+    realtimeClientRef.current = client;
+    audioPlayerRef.current = player;
+
+    return () => {
+       console.log("[VOICE_LIFECYCLE] VoiceDemoModal UNMOUNTING!");
+       stopInteraction();
+       client.disconnect();
+       if (typeof player.cleanup === 'function') player.cleanup();
+    };
+  }, []);
+
   const startInteraction = async () => {
     isContinuousRef.current = true;
+    currentAudioGenerationRef.current = 1;
+    activePlaybackGenerationRef.current = 1;
+    closingPlaybackCompletionSentRef.current = false;
+    audioPlayerRef.current?.setPlaybackContext("NORMAL", 1);
     setState("PROCESSING");
+    setErrorMsg("");
+    setMessages([]);
     
     try {
-      const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:8081';
-      const formData = new FormData();
-      const response = await fetch(`${apiBase}/api/voice`, {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        let errMsg = "Failed to initialize conversation";
-        try {
-          const errData = await response.json();
-          if (errData && errData.message) {
-            errMsg = errData.message;
-          }
-        } catch (_) {}
-        throw new Error(errMsg);
+      const agents = await agentApi.getAgents();
+      if (!agents || agents.length === 0) {
+        throw new Error("No agents found. Please create an agent first in the workspace.");
       }
-
-      const data = await response.json();
+      const agentId = agents[0].id;
       
-      if (data.sessionId) {
-          sessionIdRef.current = data.sessionId;
-      }
-
-      if (data.text) {
-        setMessages([{ role: "assistant", content: data.text }]);
-      }
+      const client = realtimeClientRef.current!;
       
-      if (!isContinuousRef.current) return;
-
-      if (data.audio) {
-        setState("RESPONDING");
-        try {
-          const audio = new Audio("data:audio/wav;base64," + data.audio);
-          audioPlaybackRef.current = audio;
-          audio.onended = () => {
-            if (isContinuousRef.current) {
-                startRecording();
-            }
-          };
-          await audio.play();
-        } catch (playError) {
-          console.error("Audio play error", playError);
-          if (isContinuousRef.current) {
-              startRecording();
+      client.onConnected = () => {
+          client.startSession(agentId);
+      };
+      
+      client.onStarted = async (sessionId, startedAgentId) => {
+          sessionIdRef.current = sessionId;
+          setState("LISTENING");
+          
+          if (!audioRecorderRef.current) {
+             audioRecorderRef.current = new AudioRecorder(client);
           }
-        }
-      } else {
+          await audioRecorderRef.current.startRecording();
+          
+          const stream = audioRecorderRef.current.getStream();
+          if (stream) {
+              const audioContext = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+              audioContextRef.current = audioContext;
+              const source = audioContext.createMediaStreamSource(stream);
+              const analyser = audioContext.createAnalyser();
+              analyser.fftSize = 512;
+              analyser.smoothingTimeConstant = 0.5;
+              source.connect(analyser);
+              analyserRef.current = analyser;
+              monitorAudio();
+          }
+      };
+      
+      const apiBase = import.meta.env.VITE_API_URL || `http://${window.location.host}`;
+      const wsUrl = apiBase.replace('http', 'ws') + '/ws/voice';
+      client.connect(wsUrl);
+
+    } catch (e) {
+        console.error("Initialization error:", e);
         if (isContinuousRef.current) {
-            startRecording();
+            stopInteraction(true);
+            setState("ERROR");
+            setErrorMsg(e instanceof Error ? e.message : "Failed to connect to the Voice API. Backend may be unreachable.");
         }
-      }
-      
-    } catch (error: any) {
-      console.error("Initialization error:", error);
-      if (isContinuousRef.current) {
-          stopInteraction(true);
-          setState("ERROR");
-          setErrorMsg(error.message || "Failed to connect to the Voice API. Backend may be unreachable.");
-      }
-    }
-  };
-
-  const startRecording = async () => {
-    if (!isContinuousRef.current) return;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      const mediaRecorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = mediaRecorder;
-      audioChunksRef.current = [];
-      
-      const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-      audioContextRef.current = audioContext;
-      const source = audioContext.createMediaStreamSource(stream);
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.5;
-      source.connect(analyser);
-      analyserRef.current = analyser;
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      mediaRecorder.onstop = async () => {
-        cleanupAudio();
-        if (!isContinuousRef.current) return;
-        
-        const mimeType = mediaRecorder.mimeType || "audio/webm";
-        const extension = mimeType.includes("mp4") ? "m4a" : mimeType.includes("ogg") ? "ogg" : "webm";
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
-        await processAudio(audioBlob, extension);
-      };
-
-      mediaRecorder.start();
-      setState("LISTENING");
-      lastSpokeTimeRef.current = Date.now();
-      isSpeakingRef.current = false;
-      
-      monitorAudio();
-      
-    } catch (error) {
-      console.error("Mic error:", error);
-      stopInteraction(true);
-      setState("ERROR");
-      setErrorMsg("Microphone access denied. Please allow access to use the continuous demo.");
     }
   };
 
   const monitorAudio = () => {
-    if (!analyserRef.current || !isContinuousRef.current || state !== "LISTENING" && state !== "IDLE") return;
+    if (!analyserRef.current || !isContinuousRef.current || state === "IDLE") return;
 
     const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
     analyserRef.current.getByteFrequencyData(dataArray);
     
-    // Calculate average volume
     let sum = 0;
     for (let i = 0; i < dataArray.length; i++) {
         sum += dataArray[i];
@@ -165,154 +205,37 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
     const currentVolume = sum / dataArray.length;
     setVolume(currentVolume);
 
-    const minVolumeThreshold = 25; // Increased threshold to avoid ambient background noise
-    const silenceDelayMs = 2000; // Increased to 2 seconds of silence to prevent premature cutoff
-
-    if (currentVolume > minVolumeThreshold) {
-        lastSpokeTimeRef.current = Date.now();
-        isSpeakingRef.current = true;
-    } else if (isSpeakingRef.current) {
-        const timeSinceLastSpoke = Date.now() - lastSpokeTimeRef.current;
-        if (timeSinceLastSpoke > silenceDelayMs) {
-            // User finished speaking.
-            if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-                mediaRecorderRef.current.stop();
-                return; // Stop animation loop
-            }
-        }
-    } else {
-        // Handle case where user never spoke at all, time out after a longer period to prompt them again
-        const timeSinceStart = Date.now() - lastSpokeTimeRef.current;
-        if (timeSinceStart > 15000 && mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-             // 15 seconds without ANY sound
-             mediaRecorderRef.current.stop();
-             return;
-        }
-    }
-
     animationFrameRef.current = requestAnimationFrame(monitorAudio);
   };
 
-  const cleanupAudio = () => {
+  const stopInteraction = (keepErrorState = false) => {
+    console.log(`[VOICE_LIFECYCLE] stopInteraction called keepErrorState=${keepErrorState}`, new Error().stack);
+    isContinuousRef.current = false;
+    sessionIdRef.current = null;
+    activePlaybackGenerationRef.current = -1; // Invalidate generation on End Conversation
+    
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(track => track.stop());
     }
     if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
       audioContextRef.current.close().catch(e => console.error("Audio context close error:", e));
     }
-  };
-
-  const stopInteraction = (keepErrorState = false) => {
-    isContinuousRef.current = false;
-    sessionIdRef.current = null;
-    cleanupAudio();
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-      mediaRecorderRef.current.stop();
+    
+    if (audioRecorderRef.current) {
+       audioRecorderRef.current.stopRecording();
+       audioRecorderRef.current = null;
     }
-    if (audioPlaybackRef.current) {
-      audioPlaybackRef.current.pause();
+    if (audioPlayerRef.current) {
+       audioPlayerRef.current.clear();
     }
+    if (realtimeClientRef.current) {
+       realtimeClientRef.current.disconnect();
+    }
+    
     if (!keepErrorState) {
       setState("IDLE");
     }
     setVolume(0);
-  };
-
-  // cleanup on unmount
-  useEffect(() => {
-    return () => {
-      stopInteraction();
-    };
-  }, []);
-
-  const processAudio = async (audioBlob: Blob, extension: string) => {
-    setState("PROCESSING");
-    
-    try {
-      const formData = new FormData();
-      formData.append("audio", audioBlob, "recording." + extension);
-      if (sessionIdRef.current) {
-          formData.append("sessionId", sessionIdRef.current);
-      }
-      
-      const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:8081';
-      const response = await fetch(`${apiBase}/api/voice`, {
-        method: "POST",
-        body: formData,
-      });
-
-      if (!response.ok) {
-        let errMsg = "Failed to process request";
-        try {
-          const errData = await response.json();
-          if (errData && errData.message) {
-            errMsg = errData.message;
-          }
-        } catch (_) {}
-        throw new Error(errMsg);
-      }
-
-      const data = await response.json();
-      
-      if (data.sessionId) {
-          sessionIdRef.current = data.sessionId;
-      }
-
-      let currentTurnMessages = [...messagesRef.current];
-      
-      if (data.text) {
-        if (data.userText && data.userText !== "[Silence]" && data.userText.trim() !== "") {
-           currentTurnMessages.push({role: "user", content: data.userText});
-        }
-        currentTurnMessages.push({role: "assistant", content: data.text});
-        setMessages(currentTurnMessages);
-      }
-      
-      if (!isContinuousRef.current) return;
-
-      if (data.audio) {
-        setState("RESPONDING");
-        try {
-          const audio = new Audio("data:audio/wav;base64," + data.audio);
-          audioPlaybackRef.current = audio;
-          audio.onended = () => {
-            // Automatically loop back to recording once finished
-            if (isContinuousRef.current) {
-                if (data.endCall) {
-                    setTimeout(() => stopInteraction(), 1000); // Small delay to let user absorb
-                } else {
-                    startRecording();
-                }
-            }
-          };
-          await audio.play();
-        } catch (playError) {
-          console.error("Audio play error", playError);
-          // If playback fails, keep going loop
-          if (isContinuousRef.current) {
-              if (data.endCall) stopInteraction();
-              else startRecording();
-          }
-        }
-      } else {
-        // No audio returned, jump back to listening
-        if (isContinuousRef.current) {
-            if (data.endCall) stopInteraction();
-            else startRecording();
-        }
-      }
-      
-    } catch (error: any) {
-      console.error("API error:", error);
-      if (isContinuousRef.current) {
-          stopInteraction(true);
-          setState("ERROR");
-          setErrorMsg(error.message || "Failed to connect to the Voice API. Backend may be unreachable.");
-      }
-    }
   };
 
   const scaleValue = Math.min(1 + (volume / 40), 1.7); // Scale bubble size
@@ -400,7 +323,7 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
                     {volume > 10 ? "Listening..." : "Listening..."}
                 </div>
                 <div className="flex-1 flex justify-end pr-2">
-                    <Button variant="outline" size="sm" className="rounded-full border-red-200 text-red-600 hover:bg-red-50 z-50 pointer-events-auto" onClick={stopInteraction}>Stop</Button>
+                    <Button variant="outline" size="sm" className="rounded-full border-red-200 text-red-600 hover:bg-red-50 z-50 pointer-events-auto" onClick={() => stopInteraction()}>End Conversation</Button>
                 </div>
               </div>
             )}
@@ -416,7 +339,7 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
                     {state === "PROCESSING" ? "Analyzing..." : "Speaking..."}
                 </div>
                 <div className="flex-1 flex justify-end pr-2">
-                    <Button variant="outline" size="sm" className="rounded-full border-red-200 text-red-600 hover:bg-red-50 z-50 pointer-events-auto" onClick={stopInteraction}>Stop</Button>
+                    <Button variant="outline" size="sm" className="rounded-full border-red-200 text-red-600 hover:bg-red-50 z-50 pointer-events-auto" onClick={() => stopInteraction()}>End Conversation</Button>
                 </div>
               </div>
             )}

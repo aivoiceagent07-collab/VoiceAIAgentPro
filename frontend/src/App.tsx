@@ -1,7 +1,8 @@
-
 import React from "react";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
 import HeaderLogo from "./features/landing/components/HeaderLogo";
 import Index from "./pages/Index";
+import AgentWorkspacePage from "./pages/AgentWorkspacePage";
 import "./features/landing/components/HeaderLogo.css";
 
 function App() {
@@ -16,8 +17,13 @@ function App() {
         </div>
       </header>
       
-      {/* Main content */}
-      <Index />
+      {/* Main content with Routing */}
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<Index />} />
+          <Route path="/workspace" element={<AgentWorkspacePage />} />
+        </Routes>
+      </BrowserRouter>
     </div>
   );
 }

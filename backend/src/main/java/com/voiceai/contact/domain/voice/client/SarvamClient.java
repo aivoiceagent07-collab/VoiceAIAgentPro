@@ -130,7 +130,8 @@ public class SarvamClient {
         Map<String, Object> body = new HashMap<>();
         body.put("inputs", Collections.singletonList(text));
         body.put("target_language_code", "hi-IN");
-        body.put("speaker", "anushka");
+        body.put("speaker", "ritu");
+        body.put("model", "bulbul:v3");
 
         HttpEntity<Map<String, Object>> requestEntity = new HttpEntity<>(body, headers);
 

@@ -337,7 +337,7 @@ public class AccuracyTest {
         state.setPatientName("Rahul");
         state.setDepartment("Cardiology");
         // Friday is a day for Dr. Nair (11:00 to 15:00)
-        state.setDate("2026-06-12"); // Friday
+        state.setDate("2027-06-11"); // Friday
         state.setMode(SessionState.Mode.BOOKING);
         state.setLastAskedField("time");
 
@@ -367,7 +367,7 @@ public class AccuracyTest {
         SessionState state = sessionManagerService.getOrCreateSession(sessionId);
         state.setPatientName("Rahul");
         state.setDepartment("Cardiology");
-        state.setDate("2026-06-12"); // Friday
+        state.setDate("2027-06-11"); // Friday
         state.setMode(SessionState.Mode.BOOKING);
         state.setLastAskedField("time");
 
@@ -394,7 +394,7 @@ public class AccuracyTest {
         SessionState state = sessionManagerService.getOrCreateSession(sessionId);
         state.setPatientName("Rahul");
         state.setDepartment("Cardiology");
-        state.setDate("2026-06-12");
+        state.setDate("2027-06-11");
         state.setTime(java.time.LocalTime.of(12, 0));
         state.setAssignedDoctor("Dr. Nair");
         state.setMode(SessionState.Mode.CONFIRMATION);

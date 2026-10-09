@@ -1,0 +1,115 @@
+export class RealtimeClient {
+    private ws: WebSocket | null = null;
+    private sessionId: string | null = null;
+
+    public onConnected?: () => void;
+    public onStarted?: (sessionId: string, agentId: string) => void;
+    public onError?: (code: string, message: string) => void;
+    public onAudioEcho?: (pcmData: ArrayBuffer) => void;
+    public onDisconnected?: () => void;
+    public onBargeIn?: () => void;
+    public onTranscript?: (role: string, text: string) => void;
+    public onClosingAudioComplete?: () => void;
+
+    public connect(url: string = `ws://${window.location.host}/ws/voice`): void {
+        if (this.ws) {
+            this.disconnect();
+        }
+
+        this.ws = new WebSocket(url);
+        this.ws.binaryType = 'arraybuffer';
+
+        this.ws.onopen = () => {
+            if (this.onConnected) this.onConnected();
+        };
+
+        this.ws.onmessage = (event) => {
+            if (typeof event.data === 'string') {
+                this.handleControlMessage(event.data);
+            } else if (event.data instanceof ArrayBuffer) {
+                if (this.onAudioEcho) this.onAudioEcho(event.data);
+            }
+        };
+
+        this.ws.onerror = (e) => {
+            console.error("RealtimeClient WebSocket error", e);
+            if (this.onError) this.onError("transport_error", "WebSocket error occurred");
+        };
+
+        this.ws.onclose = (event) => {
+            console.log(`[WS_LIFECYCLE] SOCKET_CLOSED code=${event.code} reason=${event.reason} wasClean=${event.wasClean}`);
+            this.sessionId = null;
+            if (this.onDisconnected) this.onDisconnected();
+        };
+    }
+
+    private handleControlMessage(data: string) {
+        try {
+            const msg = JSON.parse(data);
+            if (msg.event === 'session.started') {
+                this.sessionId = msg.sessionId;
+                if (this.onStarted) this.onStarted(msg.sessionId, msg.agentId);
+            } else if (msg.event === 'error') {
+                if (this.onError) this.onError(msg.code, msg.message);
+            } else if (msg.event === 'barge_in') {
+                if (this.onBargeIn) this.onBargeIn();
+            } else if (msg.event === 'transcript') {
+                if (this.onTranscript) this.onTranscript(msg.role, msg.text);
+            } else if (msg.event === 'closing_audio_complete') {
+                console.log("[CLOSING_TRACE] RECEIVED_CLOSING_AUDIO_COMPLETE");
+                if (this.onClosingAudioComplete) this.onClosingAudioComplete();
+            } else if (msg.event === 'close_session') {
+                console.log("[WS_LIFECYCLE] RECEIVED close_session");
+                if (this.onDisconnected) this.onDisconnected();
+                this.disconnect();
+            } else {
+                console.warn("Unknown control message event:", msg.event);
+            }
+        } catch (e) {
+            console.error("Failed to parse control message", e);
+        }
+    }
+
+    public startSession(agentId: string): void {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            throw new Error("WebSocket is not connected");
+        }
+
+        const msg = JSON.stringify({
+            event: "session.start",
+            agentId: agentId
+        });
+        this.ws.send(msg);
+    }
+
+    public sendAudio(pcmData: ArrayBuffer): void {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            return;
+        }
+        if (!this.sessionId) {
+            console.warn("Cannot send audio before session is initialized");
+            return;
+        }
+
+        this.ws.send(pcmData);
+    }
+
+    public disconnect(): void {
+        console.log("[WS_LIFECYCLE] DISCONNECT_REQUEST", new Error().stack);
+        if (this.ws) {
+            this.ws.close();
+            this.ws = null;
+        }
+        this.sessionId = null;
+    }
+
+    public sendClosingPlaybackComplete(): void {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+            console.log("[CONTROL_TRACE] SEND_SKIPPED closing_playback_complete - WS not OPEN");
+            return;
+        }
+        console.log("[CONTROL_TRACE] SENDING closing_playback_complete");
+        const msg = JSON.stringify({ event: "closing_playback_complete" });
+        this.ws.send(msg);
+    }
+}

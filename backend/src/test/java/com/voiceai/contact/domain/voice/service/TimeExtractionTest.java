@@ -58,7 +58,7 @@ public class TimeExtractionTest {
         SessionState state = sessionManagerService.getOrCreateSession(sessionId);
         state.setPatientName("Rahul");
         state.setDepartment("Orthopedic");
-        state.setDate("2026-06-15"); // Monday (Dr. Sharma works 10:00 - 14:00)
+        state.setDate("2027-06-14"); // Monday (Dr. Sharma works 10:00 - 14:00)
         state.setLastAskedField("time");
         state.setMode(SessionState.Mode.BOOKING);
 
