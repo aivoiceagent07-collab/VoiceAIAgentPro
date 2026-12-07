@@ -4,6 +4,7 @@ import HeaderLogo from "./features/landing/components/HeaderLogo";
 import Index from "./pages/Index";
 import AgentWorkspacePage from "./pages/AgentWorkspacePage";
 import "./features/landing/components/HeaderLogo.css";
+import { Toaster } from "@/shared/components/ui/sonner";
 
 function App() {
   return (
@@ -24,6 +25,8 @@ function App() {
           <Route path="/workspace" element={<AgentWorkspacePage />} />
         </Routes>
       </BrowserRouter>
+
+      <Toaster />
     </div>
   );
 }

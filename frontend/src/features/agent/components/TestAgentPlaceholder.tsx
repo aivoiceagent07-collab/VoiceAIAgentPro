@@ -43,10 +43,15 @@ const TestAgentPlaceholder: React.FC<TestAgentPlaceholderProps> = ({ agentId }) 
       setSessionId(sId);
     };
 
-    client.onError = (code: string, message: string) => {
+    client.onError = (code, message, recoverable) => {
       console.error(`Error: ${code} - ${message}`);
-      setConnectionState("error");
       setErrorMsg(`${code}: ${message}`);
+      if (code === "llm_failed") {
+        playerRef.current?.clear();
+        if (recoverable) return;
+        client.disconnect();
+      }
+      setConnectionState("error");
     };
 
     client.onAudioEcho = (pcmData: ArrayBuffer) => {
@@ -56,6 +61,10 @@ const TestAgentPlaceholder: React.FC<TestAgentPlaceholderProps> = ({ agentId }) 
       if (playerRef.current) {
         playerRef.current.playPcm16(pcmData);
       }
+    };
+
+    client.onTranscript = (role) => {
+      if (role === "user") setErrorMsg(null);
     };
 
     client.onClosingAudioComplete = () => {

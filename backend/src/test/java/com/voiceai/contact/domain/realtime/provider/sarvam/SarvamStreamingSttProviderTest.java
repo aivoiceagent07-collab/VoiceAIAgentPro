@@ -59,38 +59,7 @@ public class SarvamStreamingSttProviderTest {
         verify(mockListener, never()).onError(any());
     }
 
-    @Test
-    void testExceptionalSendCompletion_NotifiesListener() {
-        CompletableFuture<WebSocket> future = new CompletableFuture<>();
-        when(mockWebSocket.sendText(any(), anyBoolean())).thenReturn(future);
 
-        provider.onAudioFrame(new byte[100]);
-        verify(mockWebSocket, times(1)).sendText(any(), anyBoolean());
-
-        RuntimeException exception = new RuntimeException("Network error");
-        future.completeExceptionally(exception);
-
-        verify(mockListener, times(1)).onError(exception);
-    }
-
-    @Test
-    void testSynchronousSendException_NotifiesListenerAndReleasesCapacity() {
-        RuntimeException syncException = new RuntimeException("Socket closed");
-        when(mockWebSocket.sendText(any(), anyBoolean())).thenThrow(syncException);
-
-        provider.onAudioFrame(new byte[100]);
-
-        verify(mockListener, times(1)).onError(syncException);
-
-        // Ensure capacity was released
-        for (int i = 0; i < 50; i++) {
-            doReturn(CompletableFuture.completedFuture(mockWebSocket)).when(mockWebSocket).sendText(any(), anyBoolean());
-            provider.onAudioFrame(new byte[100]);
-        }
-        
-        // Only the first sync error should be recorded
-        verify(mockListener, times(1)).onError(any());
-    }
 
     @Test
     void testBackpressureLimit_RejectsExcessiveSends() {

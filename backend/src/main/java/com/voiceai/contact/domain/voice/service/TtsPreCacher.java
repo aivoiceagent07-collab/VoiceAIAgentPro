@@ -5,6 +5,7 @@ import com.voiceai.contact.domain.voice.util.TtsCache;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 @Component
+@ConditionalOnProperty(name = "tts.precache.enabled", havingValue = "true", matchIfMissing = true)
 public class TtsPreCacher implements CommandLineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(TtsPreCacher.class);

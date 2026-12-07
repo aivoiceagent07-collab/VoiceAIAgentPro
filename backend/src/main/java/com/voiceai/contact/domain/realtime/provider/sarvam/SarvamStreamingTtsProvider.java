@@ -51,6 +51,31 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
     private final StringBuilder pendingText = new StringBuilder();
     private final StringBuilder incomingTextBuffer = new StringBuilder();
     private final AtomicInteger sendSequence = new AtomicInteger(0);
+    private final AtomicReference<java.util.concurrent.CompletableFuture<WebSocket>> lastSendFuture = new AtomicReference<>(null);
+
+    private java.util.concurrent.CompletableFuture<WebSocket> enqueueSend(String payload) {
+        java.util.concurrent.CompletableFuture<WebSocket> next = new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<WebSocket> current = lastSendFuture.getAndSet(next);
+
+        if (current == null) {
+            webSocket.sendText(payload, true).whenComplete((ws, ex) -> {
+                if (ex != null) next.completeExceptionally(ex);
+                else next.complete(ws);
+            });
+        } else {
+            current.whenComplete((ws, ex) -> {
+                if (state.get() == TtsState.FAILED || state.get() == TtsState.CLOSED) {
+                    next.completeExceptionally(new IllegalStateException("Socket closed or failed"));
+                    return;
+                }
+                webSocket.sendText(payload, true).whenComplete((ws2, ex2) -> {
+                    if (ex2 != null) next.completeExceptionally(ex2);
+                    else next.complete(ws2);
+                });
+            });
+        }
+        return next;
+    }
 
     public SarvamStreamingTtsProvider(
             @Value("${SARVAM_API_KEY:}") String apiKey,
@@ -61,6 +86,13 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
 
     private final java.util.concurrent.atomic.AtomicBoolean firstAudioLogged = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean completionSignalled = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile Double connectionLatencyMs;
+    private long connectStartNanos = -1;
+
+    @Override
+    public Double getConnectionLatencyMs() {
+        return connectionLatencyMs;
+    }
 
     @Override
     public void setListener(TtsListener listener) {
@@ -89,28 +121,34 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
             return;
         }
         
+        connectStartNanos = System.nanoTime();
         log.info("[TTS_TRACE] providerId={} EVENT=CONNECT_START state={} model={} ts={}", providerId, TtsState.CONNECTING, config.model(), System.currentTimeMillis());
 
         try {
-            log.info("[TTS_LIFECYCLE] TTS_CONNECT_START providerId={} uri=wss://api.sarvam.ai/text-to-speech/ws?model={}&send_completion_event=true", providerId, config.model());
+            String ttsModel = config.model() != null ? config.model() : "bulbul:v3";
+            log.info("[TTS_LIFECYCLE] TTS_CONNECT_START providerId={} uri=wss://api.sarvam.ai/text-to-speech/ws?model={}&send_completion_event=true", providerId, ttsModel);
             HttpClient client = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS))
                     .build();
             
             client.newWebSocketBuilder()
                     .header("Api-Subscription-Key", apiKey)
-                    .buildAsync(URI.create("wss://api.sarvam.ai/text-to-speech/ws?model=" + config.model() + "&send_completion_event=true"), new WebSocket.Listener() {
+                    .buildAsync(URI.create("wss://api.sarvam.ai/text-to-speech/ws?model=" + ttsModel + "&send_completion_event=true"), new WebSocket.Listener() {
                         @Override
                         public void onOpen(WebSocket socket) {
+                            if (connectStartNanos > 0) {
+                                connectionLatencyMs = (System.nanoTime() - connectStartNanos) / 1_000_000.0;
+                            }
                             synchronized (bufferLock) {
                                 TtsState currentState = state.get();
-                                log.info("[TTS_TRACE] providerId={} EVENT=OPEN stateBefore={} stateAfter={} ts={}", providerId, currentState, (currentState == TtsState.CLOSED || currentState == TtsState.FAILED ? currentState : TtsState.CONNECTED), System.currentTimeMillis());
+                                log.info("[TTS_TRACE] providerId={} EVENT=OPEN stateBefore={} stateAfter={} connLatencyMs={} ts={}", providerId, currentState, (currentState == TtsState.CLOSED || currentState == TtsState.FAILED ? currentState : TtsState.CONNECTED), connectionLatencyMs, System.currentTimeMillis());
                                 
                                 if (currentState == TtsState.FAILED || currentState == TtsState.CLOSED) {
                                     socket.sendClose(WebSocket.NORMAL_CLOSURE, "Stale callback");
                                     return;
                                 }
                                 SarvamStreamingTtsProvider.this.webSocket = socket;
+                                lastSendFuture.set(null);
                                 state.compareAndSet(TtsState.CONNECTING, TtsState.CONNECTED);
                             }
                             
@@ -118,19 +156,10 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                             
                             // VERIFIED: Initialization schema requires sending a "config" JSON object immediately.
                             try {
-                                ObjectNode dataNode = objectMapper.createObjectNode();
-                                dataNode.put("language_code", config.language());
-                                dataNode.put("speaker", config.voiceId());
-                                dataNode.put("output_audio_codec", "linear16");
-                                dataNode.put("speech_sample_rate", 16000);
-                                
-                                ObjectNode configMsg = objectMapper.createObjectNode();
-                                configMsg.put("type", "config");
-                                configMsg.set("data", dataNode);
-                                
-                                String configJson = configMsg.toString();
+                                String configJson = buildConfigPayload(config);
+                                log.info("[TTS_DIAGNOSTIC] Sending TTS config payload. Model={}, VoiceID={}, Payload={}", config.model(), config.voiceId(), configJson);
                                 log.info("[TTS_TRACE] providerId={} EVENT=CONFIG_SEND_START ts={}", providerId, System.currentTimeMillis());
-                                webSocket.sendText(configJson, true).thenAccept(v -> {
+                                enqueueSend(configJson).thenAccept(v -> {
                                     log.info("[TTS_TRACE] providerId={} EVENT=CONFIG_SEND_COMPLETE ts={}", providerId, System.currentTimeMillis());
                                     if (state.get() == TtsState.CONNECTED) {
                                         state.compareAndSet(TtsState.CONNECTED, TtsState.READY);
@@ -233,7 +262,7 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                             TtsState prevState = state.getAndSet(TtsState.CLOSED);
                             log.info("[TTS_TRACE] providerId={} EVENT=CLOSE status={} reason=\"{}\" prevState={} ts={}", providerId, statusCode, reason, prevState, System.currentTimeMillis());
                             log.info("[TTS_CLOSE] code={} reason=\"{}\" ts={}", statusCode, reason, System.currentTimeMillis());
-                            if (prevState != TtsState.FAILED && listener != null) {
+                            if (prevState != TtsState.FAILED && prevState != TtsState.CLOSED && listener != null) {
                                 listener.onComplete();
                             }
                             return null;
@@ -275,6 +304,9 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
 
     private void sendToSarvam(String text) {
         text = text.replaceAll("[*#_]", ""); // Strip markdown
+        if (text.isEmpty()) {
+            return;
+        }
         try {
             int seq = sendSequence.incrementAndGet();
             log.info("[TTS_TRACE] providerId={} EVENT=TEXT_SEND sequence={} length={} state={} ts={}", providerId, seq, text.length(), state.get(), System.currentTimeMillis());
@@ -291,7 +323,7 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
             msg.set("data", textData);
             
             String payload = msg.toString();
-            webSocket.sendText(payload, true)
+            enqueueSend(payload)
                 .thenAccept(v -> {
                     log.info("[TTS_TRACE] providerId={} EVENT=TEXT_SEND_COMPLETE sequence={} ts={}", providerId, seq, System.currentTimeMillis());
                     log.info("[TTS_TEXT_SEND_RESULT] seq={} result=SUCCESS ts={}", seq, System.currentTimeMillis());
@@ -436,7 +468,7 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                 msg.put("type", "flush");
                 String payload = msg.toString();
                 
-                webSocket.sendText(payload, true)
+                enqueueSend(payload)
                     .thenAccept(v -> {
                         log.info("[TTS_TRACE] providerId={} EVENT=FLUSH_SEND_COMPLETE sequence={} ts={}", providerId, seq, System.currentTimeMillis());
                         log.info("[TTS_TEXT_SEND_RESULT] seq={} result=SUCCESS (flush) ts={}", seq, System.currentTimeMillis());
@@ -477,5 +509,26 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                 webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Cancelled");
             }
         }
+    }
+
+    String buildConfigPayload(TtsConfig config) {
+        String langCode = config.language();
+        // bulbul:v4-flash does not support 'enhi' language_code natively, it throws an invalid dictionary error.
+        // It requires mapping the language_code to 'hi-IN' while keeping the _enhi_ speaker.
+        if ("enhi".equals(langCode) && config.model() != null && config.model().contains("v4-flash")) {
+            langCode = "hi-IN";
+        }
+
+        ObjectNode dataNode = objectMapper.createObjectNode();
+        dataNode.put("language_code", langCode);
+        dataNode.put("speaker", config.voiceId());
+        dataNode.put("output_audio_codec", "linear16");
+        dataNode.put("speech_sample_rate", 16000);
+
+        ObjectNode configMsg = objectMapper.createObjectNode();
+        configMsg.put("type", "config");
+        configMsg.set("data", dataNode);
+
+        return configMsg.toString();
     }
 }

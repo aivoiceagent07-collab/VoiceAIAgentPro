@@ -9,6 +9,10 @@ public interface StreamingSttProvider {
     
     void setListener(SttListener listener);
     
+    default Double getConnectionLatencyMs() {
+        return null;
+    }
+
     interface SttListener {
         void onPartialTranscript(SttEvent event);
         void onFinalTranscript(SttEvent event);

@@ -1,6 +1,9 @@
 package com.voiceai.contact.domain.provider.service;
 
+import com.voiceai.contact.domain.realtime.provider.config.LlmProviderSettings;
+
 import com.voiceai.contact.domain.provider.dto.ProviderCapabilityResponse;
+import com.voiceai.contact.domain.provider.exception.InvalidProviderCapabilityException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +26,8 @@ class ProviderCapabilityServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new ProviderCapabilityService();
+        service = new ProviderCapabilityService(new LlmProviderSettings(
+                "groq", "", "", "", ""));
     }
 
     @Test
@@ -69,6 +73,20 @@ class ProviderCapabilityServiceTest {
     }
 
     @Test
+    void openRouterOffersOnlyTheConfiguredModelAndRequiresAnExplicitSaveForLegacyModels() {
+        ProviderCapabilityService openRouter = new ProviderCapabilityService(new LlmProviderSettings(
+                "openrouter", "", "https://openrouter.ai/api/v1", "openai/gpt-4o", ""));
+
+        assertEquals(List.of("openai/gpt-4o"), openRouter.getCapabilities().llmModels());
+        assertEquals("openai/gpt-4o", openRouter.resolveLlmModel(null));
+        assertEquals("openai/gpt-4o", openRouter.resolveLlmModel("openai/gpt-4o"));
+        assertThrows(InvalidProviderCapabilityException.class,
+                () -> openRouter.resolveLlmModel("llama-3.3-70b-versatile"));
+        assertThrows(InvalidProviderCapabilityException.class,
+                () -> openRouter.resolveLlmModel("openai/gpt-oss-120b"));
+    }
+
+    @Test
     void testModelListAndDropdownConsistency() {
         // All models returned by getCapabilities() must pass isValidLlmModel()
         List<String> capabilityModels = service.getCapabilities().llmModels();
@@ -83,5 +101,36 @@ class ProviderCapabilityServiceTest {
             assertTrue(capabilityModels.contains(model),
                     "Verified model '" + model + "' should appear in capabilities response");
         }
+    }
+
+    @Test
+    void testVoiceCatalogIntegrity() {
+        ProviderCapabilityResponse response = service.getCapabilities();
+        assertNotNull(response.voices(), "Voices list must not be null");
+        assertFalse(response.voices().isEmpty(), "Voices list must not be empty");
+
+        long hiCount = response.voices().stream().filter(v -> "hi-IN".equals(v.language())).count();
+        long enCount = response.voices().stream().filter(v -> "en-IN".equals(v.language())).count();
+        long enhiCount = response.voices().stream().filter(v -> "enhi".equals(v.language())).count();
+
+        // Assert we have at least the expected number of voices from v4 and v3
+        assertTrue(hiCount >= 116, "Should have at least 116 Hindi voices");
+        assertTrue(enCount >= 62, "Should have at least 62 English voices");
+        assertTrue(enhiCount >= 13, "Should have at least 13 enhi voices");
+
+        // Verify duplicate IDs do not exist
+        long uniqueIds = response.voices().stream().map(com.voiceai.contact.domain.provider.dto.VoiceDto::voiceId).distinct().count();
+        assertEquals(response.voices().size(), uniqueIds, "All voice IDs should be unique");
+    }
+
+    @Test
+    void testModelSpecificFiltering() {
+        // v3 TTS should only allow old voices without underscores
+        assertTrue(service.isValidCombination("en-IN", "saaras:v4", "bulbul:v3", "aditya", "groq/compound"), "bulbul:v3 with classic voice should be valid");
+        assertFalse(service.isValidCombination("hi-IN", "saaras:v4", "bulbul:v3", "aditya_hi_sales", "groq/compound"), "bulbul:v3 with v4 voice should be invalid");
+
+        // v4-flash should allow v4 voices
+        assertTrue(service.isValidCombination("hi-IN", "saaras:v4", "bulbul:v4-flash", "aditya_hi_sales", "groq/compound"), "bulbul:v4-flash with v4 voice should be valid");
+        assertFalse(service.isValidCombination("en-IN", "saaras:v4", "bulbul:v4-flash", "aditya", "groq/compound"), "bulbul:v4-flash with classic voice should be invalid");
     }
 }

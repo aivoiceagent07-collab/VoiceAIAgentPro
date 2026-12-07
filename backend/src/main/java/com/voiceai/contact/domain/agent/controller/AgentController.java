@@ -34,6 +34,17 @@ public class AgentController {
         return ResponseEntity.ok(agentService.getAgent(id));
     }
 
+    @DeleteMapping("/{id}")
+    public ResponseEntity<?> deleteAgent(@PathVariable java.util.UUID id) {
+        try {
+            agentService.deleteAgent(id);
+            return ResponseEntity.noContent().build();
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT)
+                    .body(java.util.Map.of("error", e.getMessage()));
+        }
+    }
+
     @GetMapping("/{id}/config")
     public ResponseEntity<com.voiceai.contact.domain.agent.dto.AgentConfigDto> getConfig(@PathVariable java.util.UUID id) {
         return ResponseEntity.ok(agentService.getConfig(id));
@@ -51,6 +62,22 @@ public class AgentController {
         return ResponseEntity.badRequest().body(java.util.Map.of(
                 "error", "INVALID_PROVIDER_CAPABILITY",
                 "message", "The selected provider capability combination is not supported."
+        ));
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<java.util.Map<String, String>> handleIllegalArgument(IllegalArgumentException ex) {
+        return ResponseEntity.status(org.springframework.http.HttpStatus.NOT_FOUND).body(java.util.Map.of(
+                "error", "NOT_FOUND",
+                "message", ex.getMessage()
+        ));
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<java.util.Map<String, String>> handleIllegalState(IllegalStateException ex) {
+        return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).body(java.util.Map.of(
+                "error", "CONFLICT",
+                "message", ex.getMessage()
         ));
     }
 }

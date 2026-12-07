@@ -10,6 +10,7 @@ import com.voiceai.contact.domain.realtime.runtime.ChatMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Scope;
 import org.springframework.stereotype.Component;
 
@@ -24,6 +25,7 @@ import java.util.stream.Stream;
 
 @Component
 @Scope("prototype")
+@ConditionalOnProperty(name = "llm.provider", havingValue = "groq")
 public class GroqStreamingLlmProvider implements StreamingLlmProvider {
 
     private static final String GROQ_PROD_BASE_URL = "https://api.groq.com";

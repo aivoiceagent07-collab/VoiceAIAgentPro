@@ -14,6 +14,7 @@ public class FakeTtsProvider implements StreamingTtsProvider {
     public String lastText;
 
     public boolean isCancelled = false;
+    public int flushCount;
 
     public void setListener(TtsListener listener) {
         this.listener = listener;
@@ -35,6 +36,7 @@ public class FakeTtsProvider implements StreamingTtsProvider {
     
     @Override
     public void flush() {
+        flushCount++;
     }
 
     @Override

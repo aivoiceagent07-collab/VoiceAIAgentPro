@@ -26,6 +26,9 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
   const [error, setError] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [availableLlmModels, setAvailableLlmModels] = useState<string[]>([]);
+  const [availableSttModels, setAvailableSttModels] = useState<string[]>(["saaras:v3-realtime", "saaras:v4"]);
+  const [availableTtsModels, setAvailableTtsModels] = useState<string[]>(["bulbul:v3", "bulbul:v2", "bulbul:v4-flash"]);
+  const [availableLanguages, setAvailableLanguages] = useState<string[]>(["hi-IN", "en-IN", "ta-IN", "bn-IN", "enhi"]);
   const [allVoices, setAllVoices] = useState<{voiceId: string, name: string, language: string}[]>([]);
 
   useEffect(() => {
@@ -68,11 +71,18 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
           if (Array.isArray(data.voices)) {
             setAllVoices(data.voices);
           }
+          if (Array.isArray(data.sttModels) && data.sttModels.length > 0) {
+            setAvailableSttModels(data.sttModels);
+          }
+          if (Array.isArray(data.ttsModels) && data.ttsModels.length > 0) {
+            setAvailableTtsModels(data.ttsModels);
+          }
+          if (Array.isArray(data.languages) && data.languages.length > 0) {
+            setAvailableLanguages(data.languages);
+          }
         }
       } catch (e) {
-        console.warn("Could not load provider capabilities; using fallback model list.", e);
-        // Fallback to the currently known good models so the UI doesn't break offline
-        setAvailableLlmModels(["groq/compound-mini", "groq/compound"]);
+        console.warn("Could not load provider capabilities.", e);
         setAllVoices([
           {voiceId: "aditya", name: "Aditya", language: "en-IN"},
           {voiceId: "ritu", name: "Ritu", language: "hi-IN"}
@@ -88,9 +98,9 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
     
     // Auto-adjust voice if language changes
     if (field === "language") {
-      const availableVoices = allVoices.filter(v => v.language === value);
-      if (availableVoices.length > 0) {
-        setFormData(prev => ({ ...prev, voiceId: availableVoices[0].voiceId }));
+      const availableVoicesForLang = allVoices.filter(v => v.language === value);
+      if (availableVoicesForLang.length > 0) {
+        setFormData(prev => ({ ...prev, voiceId: availableVoicesForLang[0].voiceId }));
       } else {
         setFormData(prev => ({ ...prev, voiceId: "" }));
       }
@@ -116,7 +126,32 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
   if (!config) return null;
 
   const currentLang = formData.language || "en-IN";
-  const availableVoices = allVoices.filter(v => v.language === currentLang);
+
+  // Filter voices based on selected TTS model and language
+  const availableVoices = allVoices.filter(v => {
+    if (v.language !== currentLang) return false;
+
+    if (formData.ttsModel === "bulbul:v4-flash") {
+      return v.voiceId.includes("_"); // Only v4 voices have underscores
+    }
+
+    if (formData.ttsModel === "bulbul:v3") {
+      return !v.voiceId.includes("_"); // Fallback to traditional v3 voices
+    }
+
+    return true; // Other TTS models show everything or handle on backend
+  });
+
+  const getLanguageLabel = (code: string) => {
+    switch (code) {
+      case "en-IN": return "English (India)";
+      case "hi-IN": return "Hindi (India)";
+      case "ta-IN": return "Tamil (India)";
+      case "bn-IN": return "Bengali (India)";
+      case "enhi": return "English/Hindi (Code-mixed)";
+      default: return code;
+    }
+  };
 
   return (
     <div className="flex flex-col h-full space-y-6 max-w-3xl">
@@ -141,10 +176,9 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
               <SelectValue placeholder="Select language" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="en-IN">English (India)</SelectItem>
-              <SelectItem value="hi-IN">Hindi (India)</SelectItem>
-              <SelectItem value="ta-IN">Tamil (India)</SelectItem>
-              <SelectItem value="bn-IN">Bengali (India)</SelectItem>
+              {availableLanguages.map(lang => (
+                <SelectItem key={lang} value={lang}>{getLanguageLabel(lang)}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -162,6 +196,7 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
               {availableVoices.map(v => (
                 <SelectItem key={v.voiceId} value={v.voiceId}>{v.name}</SelectItem>
               ))}
+              {availableVoices.length === 0 && <SelectItem value="none" disabled>No voices available</SelectItem>}
             </SelectContent>
           </Select>
         </div>
@@ -176,7 +211,9 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
               <SelectValue placeholder="Select STT model" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="saaras:v3-realtime">saaras:v3-realtime</SelectItem>
+              {availableSttModels.map(model => (
+                <SelectItem key={model} value={model}>{model}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -191,8 +228,9 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
               <SelectValue placeholder="Select TTS model" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="bulbul:v3">bulbul:v3</SelectItem>
-              <SelectItem value="bulbul:v2">bulbul:v2</SelectItem>
+              {availableTtsModels.map(model => (
+                <SelectItem key={model} value={model}>{model}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -201,7 +239,7 @@ const AgentConfigForm: React.FC<AgentConfigFormProps> = ({ agentId }) => {
           <Label>LLM Model</Label>
           {formData.llmModel && availableLlmModels.length > 0 && !availableLlmModels.includes(formData.llmModel) && (
             <div className="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-2 py-1">
-              ⚠️ Persisted model <strong>{formData.llmModel}</strong> is no longer available. Please select a current model.
+              Saved model <strong>{formData.llmModel}</strong> is unavailable with the active provider. Choose a listed model and save before starting a conversation.
             </div>
           )}
           <Select 

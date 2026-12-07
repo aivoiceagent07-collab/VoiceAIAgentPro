@@ -26,6 +26,7 @@ class AgentServiceTest {
     private AgentRepository agentRepository;
     private AgentConfigRepository agentConfigRepository;
     private ProviderCapabilityService capabilityService;
+    private com.voiceai.contact.domain.realtime.transport.RealtimeSessionRegistry sessionRegistry;
     private AgentService agentService;
 
     @BeforeEach
@@ -33,7 +34,8 @@ class AgentServiceTest {
         agentRepository = mock(AgentRepository.class);
         agentConfigRepository = mock(AgentConfigRepository.class);
         capabilityService = mock(ProviderCapabilityService.class);
-        agentService = new AgentService(agentRepository, agentConfigRepository, capabilityService);
+        sessionRegistry = mock(com.voiceai.contact.domain.realtime.transport.RealtimeSessionRegistry.class);
+        agentService = new AgentService(agentRepository, agentConfigRepository, capabilityService, sessionRegistry);
         
         // Mock valid combinations by default
         when(capabilityService.isValidCombination(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(true);
@@ -53,6 +55,7 @@ class AgentServiceTest {
         savedEntity.setStatus("DRAFT");
         
         when(agentRepository.save(any(AgentEntity.class))).thenReturn(savedEntity);
+        when(capabilityService.getDefaultLlmModel()).thenReturn("openai/gpt-4o");
 
         AgentResponseDto res = agentService.createAgent(req);
 
@@ -67,7 +70,7 @@ class AgentServiceTest {
         assertEquals("en-IN", savedConfig.getLanguage());
         assertEquals("saaras:v3-realtime", savedConfig.getSttModel());
         assertEquals("bulbul:v3", savedConfig.getTtsModel());
-        assertEquals("llama-3.3-70b-versatile", savedConfig.getLlmModel());
+        assertEquals("openai/gpt-4o", savedConfig.getLlmModel());
         assertEquals("aditya", savedConfig.getVoiceId());
     }
 
@@ -96,5 +99,40 @@ class AgentServiceTest {
         assertThrows(InvalidProviderCapabilityException.class, () -> {
             agentService.updateConfig(agent.getId(), request);
         });
+    }
+
+    @Test
+    void testDeleteAgent_Success() {
+        UUID id = UUID.randomUUID();
+        AgentEntity agent = new AgentEntity();
+        agent.setId(id);
+
+        when(agentRepository.findById(id)).thenReturn(java.util.Optional.of(agent));
+        when(sessionRegistry.hasActiveSessionsForAgent(id.toString())).thenReturn(false);
+
+        agentService.deleteAgent(id);
+
+        verify(agentRepository).delete(agent);
+    }
+
+    @Test
+    void testDeleteAgent_NotFound() {
+        UUID id = UUID.randomUUID();
+        when(agentRepository.findById(id)).thenReturn(java.util.Optional.empty());
+
+        assertThrows(IllegalArgumentException.class, () -> agentService.deleteAgent(id));
+    }
+
+    @Test
+    void testDeleteAgent_ActiveSessions() {
+        UUID id = UUID.randomUUID();
+        AgentEntity agent = new AgentEntity();
+        agent.setId(id);
+
+        when(agentRepository.findById(id)).thenReturn(java.util.Optional.of(agent));
+        when(sessionRegistry.hasActiveSessionsForAgent(id.toString())).thenReturn(true);
+
+        assertThrows(IllegalStateException.class, () -> agentService.deleteAgent(id));
+        verify(agentRepository, never()).delete(any());
     }
 }

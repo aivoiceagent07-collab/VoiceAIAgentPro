@@ -1,3 +1,4 @@
+
 package com.voiceai.contact.domain.realtime.provider.sarvam;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -6,7 +7,6 @@ import com.voiceai.contact.domain.realtime.provider.StreamingTtsProvider;
 import com.voiceai.contact.domain.realtime.provider.config.TtsConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
 import java.lang.reflect.Field;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
@@ -446,5 +446,27 @@ class SarvamStreamingTtsProviderTest {
 
         @Override
         public void abort() {}
+    }
+    @Test
+    void testConfigPayloadStructure() throws Exception {
+        // v3 schema
+        TtsConfig v3Config = new TtsConfig("hi-IN", "aditya", "bulbul:v3");
+        String v3Payload = provider.buildConfigPayload(v3Config);
+        assertTrue(v3Payload.contains("\"type\":\"config\""), "Should have type config");
+        assertTrue(v3Payload.contains("\"language_code\":\"hi-IN\""), "Should have flat language_code");
+        assertFalse(v3Payload.contains("\"parameters\":{"), "Should NOT have parameters wrapper");
+
+        // v4 schema
+        TtsConfig v4Config = new TtsConfig("en-IN", "amartya", "bulbul:v4-flash");
+        String v4Payload = provider.buildConfigPayload(v4Config);
+        assertTrue(v4Payload.contains("\"type\":\"config\""), "Should have type config");
+        assertTrue(v4Payload.contains("\"language_code\":\"en-IN\""), "Should have flat language_code");
+        assertFalse(v4Payload.contains("\"parameters\":{"), "Should NOT have parameters wrapper");
+
+        // enhi mapping schema for v4-flash
+        TtsConfig enhiConfig = new TtsConfig("enhi", "shubh_enhi_ads", "bulbul:v4-flash");
+        String enhiPayload = provider.buildConfigPayload(enhiConfig);
+        assertTrue(enhiPayload.contains("\"language_code\":\"hi-IN\""), "Should map enhi to hi-IN for v4-flash");
+        assertTrue(enhiPayload.contains("\"speaker\":\"shubh_enhi_ads\""), "Should keep the original speaker");
     }
 }

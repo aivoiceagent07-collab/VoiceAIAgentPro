@@ -53,10 +53,7 @@ public class AgentMapperService {
             voiceId = capabilityService.getDefaultVoiceForLanguage(language);
         }
         
-        String llmModel = config.getLlmModel();
-        if (!capabilityService.isValidLlmModel(llmModel)) {
-            llmModel = capabilityService.getDefaultLlmModel();
-        }
+        String llmModel = capabilityService.resolveLlmModel(config.getLlmModel());
 
         return new AgentRuntimeConfig(
                 agent.getId(),

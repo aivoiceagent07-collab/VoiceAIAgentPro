@@ -39,5 +39,17 @@ export const agentApi = {
     });
     if (!response.ok) throw new Error(`Failed to update config for agent ${id}`);
     return response.json();
+  },
+
+  deleteAgent: async (id: string): Promise<void> => {
+    const response = await fetch(`${API_BASE}/${id}`, {
+      method: "DELETE",
+    });
+    if (!response.ok) {
+      if (response.status === 409) {
+        throw new Error("Cannot delete agent while a real-time session is active. End the session and try again.");
+      }
+      throw new Error(`Failed to delete agent ${id}`);
+    }
   }
 };

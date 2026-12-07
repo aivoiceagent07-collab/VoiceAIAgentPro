@@ -11,6 +11,7 @@ import com.voiceai.contact.domain.voice.model.SessionState;
 import com.voiceai.contact.domain.voice.client.SarvamClient;
 import com.voiceai.contact.domain.voice.client.GroqClient;
 import com.voiceai.contact.domain.voice.util.SpeechFormatter;
+import com.voiceai.contact.domain.realtime.provider.config.LlmProviderSettings;
 
 import java.util.*;
 
@@ -22,8 +23,7 @@ public class VoiceService {
     @Value("${SARVAM_API_KEY:}")
     private String sarvamApiKey;
 
-    @Value("${GROQ_API_KEY:}")
-    private String groqApiKey;
+    private final LlmProviderSettings llmSettings;
 
     private final DateNormalizerService dateNormalizerService;
     private final SessionManagerService sessionManagerService;
@@ -49,7 +49,8 @@ public class VoiceService {
             DeterministicExtractionService deterministicExtractionService,
             DepartmentRoutingService departmentRoutingService,
             PerformanceMetricsService metricsService,
-            DepartmentNormalizationService departmentNormalizationService) {
+            DepartmentNormalizationService departmentNormalizationService,
+            LlmProviderSettings llmSettings) {
         this.dateNormalizerService = dateNormalizerService;
         this.sessionManagerService = sessionManagerService;
         this.inputValidatorService = inputValidatorService;
@@ -61,13 +62,14 @@ public class VoiceService {
         this.departmentRoutingService = departmentRoutingService;
         this.metricsService = metricsService;
         this.departmentNormalizationService = departmentNormalizationService;
+        this.llmSettings = llmSettings;
     }
 
     public VoiceResponse processVoice(MultipartFile audio, String sessionId) throws Exception {
         long startReqTime = System.currentTimeMillis();
         SessionState state = sessionManagerService.getOrCreateSession(sessionId);
-        if (sarvamApiKey == null || sarvamApiKey.isEmpty() || groqApiKey == null || groqApiKey.isEmpty()) {
-            throw new Exception("API keys are missing in the environment configuration.");
+        if (sarvamApiKey == null || sarvamApiKey.isBlank() || !llmSettings.hasKey()) {
+            throw new Exception("Sarvam or the selected LLM provider API key is missing.");
         }
 
         // 1. Initial Greeting when audio is missing/null (session initialization)

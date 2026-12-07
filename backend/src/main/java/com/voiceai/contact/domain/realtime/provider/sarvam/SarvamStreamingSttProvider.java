@@ -28,6 +28,7 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
     private final String apiKey;
     private final ObjectMapper objectMapper;
     private WebSocket webSocket;
+    private volatile Double connectionLatencyMs;
     private final AtomicInteger inFlightSends = new AtomicInteger(0);
     private static final int MAX_IN_FLIGHT_SENDS = 50;
     private final java.util.concurrent.atomic.AtomicLong inFlightBytes = new java.util.concurrent.atomic.AtomicLong(0);
@@ -38,6 +39,11 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
             ObjectMapper objectMapper) {
         this.apiKey = apiKey;
         this.objectMapper = objectMapper;
+    }
+
+    @Override
+    public Double getConnectionLatencyMs() {
+        return connectionLatencyMs;
     }
 
     @Override
@@ -53,10 +59,23 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
         }
 
         try {
+            final long connectStartNanos = System.nanoTime();
             HttpClient client = HttpClient.newHttpClient();
             
-            String queryParams = String.format("language_code=%s&model=%s&stream_type=fast&endpointing=vad&encoding=linear16&sample_rate=16000",
-                    config.language(), config.model());
+            String sttLanguageCode = config.language();
+            String extraParams = "";
+            String sttModel = config.model() != null ? config.model() : "saaras:v3-realtime";
+
+            if ("enhi".equals(sttLanguageCode) || "auto".equals(sttLanguageCode)) {
+                sttLanguageCode = "auto";
+                extraParams = "&mode=codemix";
+            } else if (!"hi-IN".equals(sttLanguageCode) && !"en-IN".equals(sttLanguageCode) && !"ta-IN".equals(sttLanguageCode) && !"bn-IN".equals(sttLanguageCode)) {
+                if (listener != null) listener.onError(new IllegalArgumentException("Unsupported STT language code: " + sttLanguageCode));
+                return;
+            }
+
+            String queryParams = String.format("language_code=%s&model=%s&stream_type=fast&endpointing=vad&encoding=linear16&sample_rate=16000%s",
+                    sttLanguageCode, sttModel, extraParams);
             
             String url = "wss://api.sarvam.ai/speech-to-text-realtime/ws?" + queryParams;
 
@@ -65,8 +84,9 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
                     .buildAsync(URI.create(url), new WebSocket.Listener() {
                         @Override
                         public void onOpen(WebSocket webSocket) {
+                            connectionLatencyMs = (System.nanoTime() - connectStartNanos) / 1_000_000.0;
                             SarvamStreamingSttProvider.this.webSocket = webSocket;
-                            log.info("[Provider-{}] Sarvam STT WebSocket Connected to URL: {}", SarvamStreamingSttProvider.this.hashCode(), url);
+                            log.info("[Provider-{}] Sarvam STT WebSocket Connected in {} ms to URL: {}", SarvamStreamingSttProvider.this.hashCode(), connectionLatencyMs, url);
                             webSocket.request(1);
                         }
 
@@ -119,6 +139,9 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
                                                     if ("inactivity_timeout".equals(code) || (root.has("status_code") && root.get("status_code").asInt() == 408)) {
                                                         log.info("[Provider-{}] STT Inactivity Timeout. Triggering controlled shutdown.", SarvamStreamingSttProvider.this.hashCode());
                                                         listener.onTimeout();
+                                                    } else if (root.has("is_fatal") && root.get("is_fatal").asBoolean()) {
+                                                        log.error("[Provider-{}] Fatal STT Error: {}", SarvamStreamingSttProvider.this.hashCode(), root.has("message") ? root.get("message").asText() : "Unknown");
+                                                        listener.onError(new IllegalStateException("Fatal STT Error: " + (root.has("message") ? root.get("message").asText() : "Unknown")));
                                                     } else if (root.has("message")) {
                                                         listener.onError(new RuntimeException("Sarvam Error: " + root.get("message").asText()));
                                                     }
@@ -182,7 +205,10 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
     @Override
     public void stopStream() {
         if (webSocket != null) {
-            webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Stopping");
+            try {
+                webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "Stopping");
+            } catch (Exception ignore) {}
+            webSocket = null;
         }
     }
 
@@ -232,14 +258,15 @@ public class SarvamStreamingSttProvider implements StreamingSttProvider {
                     inFlightSends.decrementAndGet();
                     inFlightBytes.addAndGet(-payloadBytes);
                     if (ex != null) {
-                        log.error("[Provider-{}] Async send failed", this.hashCode(), ex);
-                        if (listener != null) listener.onError(ex);
+                        log.error("[Provider-{}] Async send failed: {}", this.hashCode(), ex.getMessage());
+                        // Do NOT call listener.onError(ex) here, as it triggers duplicate error handling
+                        // and can mask fatal JSON errors. The WebSocket listener's onError/onClose will handle transport errors.
                     }
                 });
         } catch (Exception e) {
             inFlightSends.decrementAndGet();
             inFlightBytes.addAndGet(-payloadBytes);
-            if (listener != null) listener.onError(e);
+            log.error("[Provider-{}] Sync send failed: {}", this.hashCode(), e.getMessage());
         }
     }
 }

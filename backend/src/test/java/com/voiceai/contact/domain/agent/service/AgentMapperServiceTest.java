@@ -1,5 +1,7 @@
 package com.voiceai.contact.domain.agent.service;
 
+import com.voiceai.contact.domain.realtime.provider.config.LlmProviderSettings;
+
 import com.voiceai.contact.domain.agent.entity.AgentConfigEntity;
 import com.voiceai.contact.domain.agent.entity.AgentEntity;
 import com.voiceai.contact.domain.agent.repository.AgentConfigRepository;
@@ -32,7 +34,8 @@ class AgentMapperServiceTest {
         agentRepository = mock(AgentRepository.class);
         agentConfigRepository = mock(AgentConfigRepository.class);
         knowledgeDocumentRepository = mock(KnowledgeDocumentRepository.class);
-        capabilityService = new ProviderCapabilityService(); // Real service is safe to use as it contains pure static logic
+        capabilityService = new ProviderCapabilityService(new LlmProviderSettings(
+                "groq", "", "", "", "")); // Real service is safe to use as it contains pure static logic
         mapperService = new AgentMapperService(agentRepository, agentConfigRepository, knowledgeDocumentRepository, capabilityService);
     }
 

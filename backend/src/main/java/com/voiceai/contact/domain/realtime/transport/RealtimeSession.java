@@ -278,12 +278,21 @@ public class RealtimeSession implements RealtimeAudioOutput {
 
     @Override
     public void sendError(String code, String message) {
+        sendError(code, message, null, false);
+    }
+
+    @Override
+    public void sendError(String code, String message, String category, boolean recoverable) {
         if (!isClosing.get() && webSocketSession.isOpen()) {
             try {
                 ObjectNode errorNode = objectMapper.createObjectNode();
                 errorNode.put("event", "error");
                 errorNode.put("code", code);
                 errorNode.put("message", message);
+                if (category != null) {
+                    errorNode.put("category", category);
+                    errorNode.put("recoverable", recoverable);
+                }
                 
                 if (sendLock.tryLock(2, TimeUnit.SECONDS)) {
                     try {

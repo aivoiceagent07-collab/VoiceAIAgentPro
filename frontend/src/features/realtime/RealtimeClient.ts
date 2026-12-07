@@ -4,7 +4,7 @@ export class RealtimeClient {
 
     public onConnected?: () => void;
     public onStarted?: (sessionId: string, agentId: string) => void;
-    public onError?: (code: string, message: string) => void;
+    public onError?: (code: string, message: string, recoverable?: boolean) => void;
     public onAudioEcho?: (pcmData: ArrayBuffer) => void;
     public onDisconnected?: () => void;
     public onBargeIn?: () => void;
@@ -50,7 +50,7 @@ export class RealtimeClient {
                 this.sessionId = msg.sessionId;
                 if (this.onStarted) this.onStarted(msg.sessionId, msg.agentId);
             } else if (msg.event === 'error') {
-                if (this.onError) this.onError(msg.code, msg.message);
+                if (this.onError) this.onError(msg.code, msg.message, msg.recoverable === true);
             } else if (msg.event === 'barge_in') {
                 if (this.onBargeIn) this.onBargeIn();
             } else if (msg.event === 'transcript') {
@@ -70,16 +70,19 @@ export class RealtimeClient {
         }
     }
 
-    public startSession(agentId: string): void {
+    public startSession(agentId: string, testCaseId?: string): void {
         if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
             throw new Error("WebSocket is not connected");
         }
 
-        const msg = JSON.stringify({
+        const payload: Record<string, unknown> = {
             event: "session.start",
             agentId: agentId
-        });
-        this.ws.send(msg);
+        };
+        if (testCaseId) {
+            payload.testCaseId = testCaseId;
+        }
+        this.ws.send(JSON.stringify(payload));
     }
 
     public sendAudio(pcmData: ArrayBuffer): void {
@@ -101,6 +104,26 @@ export class RealtimeClient {
             this.ws = null;
         }
         this.sessionId = null;
+    }
+
+    public sendPlaybackStarted(generation: number): void {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const msg = JSON.stringify({
+            event: "playback_started",
+            generation: generation,
+            timestamp: Date.now()
+        });
+        this.ws.send(msg);
+    }
+
+    public sendPlaybackCompleted(generation: number): void {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const msg = JSON.stringify({
+            event: "playback_completed",
+            generation: generation,
+            timestamp: Date.now()
+        });
+        this.ws.send(msg);
     }
 
     public sendClosingPlaybackComplete(): void {

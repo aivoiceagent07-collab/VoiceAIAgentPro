@@ -106,6 +106,9 @@ public class AgentRuntimeClassifierConcurrencyTest {
         verify(llmProvider, times(2)).streamChat(anyList(), llmConfigCaptor1.capture());
         
         LlmConfig config1 = llmConfigCaptor1.getAllValues().get(1); // The second call is the actual response
+        assertEquals(LlmConfig.Kind.CLASSIFIER, llmConfigCaptor1.getAllValues().get(0).kind());
+        assertEquals(LlmConfig.Kind.CONVERSATION, config1.kind());
+        assertEquals(config1.turnId(), llmConfigCaptor1.getAllValues().get(0).turnId());
         assertTrue(config1.systemPrompt().contains("cancel or ignore their previous request"));
 
         // 2. User asks a new question

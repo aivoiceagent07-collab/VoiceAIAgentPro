@@ -231,6 +231,46 @@ class AgentRuntimeTest {
     }
 
     @Test
+    void testLlmFailureNotifiesTheBrowserAndCancelsOnlyTheFailedAudio() {
+        getSttProvider().simulateFinal(getSttProvider().getCurrentTurnId(), "Hello");
+        int failedTurn = llmProvider.getCurrentTurnId();
+        FakeTtsProvider failedAudio = ttsProviders.get(0);
+
+        llmProvider.simulateError(failedTurn, new IllegalStateException("Provider failure"));
+        llmProvider.simulateToken(failedTurn, "late content");
+
+        assertEquals(List.of("llm_failed"), errorCodes);
+        assertFalse(turnController.isActive());
+        assertTrue(failedAudio.isCancelled);
+        assertTrue(failedAudio.receivedText.isEmpty());
+
+        getSttProvider().simulateFinal(getSttProvider().getCurrentTurnId(), "How are you?");
+        llmProvider.simulateToken(llmProvider.getCurrentTurnId(), "Next turn");
+        assertEquals(List.of("Next turn"), ttsProviders.get(1).receivedText);
+    }
+
+    @Test
+    void testLengthFinishFlushesOnceReleasesTurnAndKeepsSpokenContext() {
+        getSttProvider().simulateFinal(getSttProvider().getCurrentTurnId(), "Hello");
+        int llmTurn = llmProvider.getCurrentTurnId();
+        FakeTtsProvider audio = ttsProviders.get(0);
+
+        llmProvider.simulateToken(llmTurn, "Short reply");
+        llmProvider.simulateComplete(llmTurn, "length");
+        llmProvider.simulateComplete(llmTurn, "length");
+        llmProvider.simulateToken(llmTurn, "stale content");
+
+        assertFalse(turnController.isActive());
+        assertEquals(1, audio.flushCount);
+        assertEquals(List.of("Short reply"), audio.receivedText);
+        assertEquals(1, llmProvider.callCount);
+
+        getSttProvider().simulateFinal(getSttProvider().getCurrentTurnId(), "What comes next?");
+        assertEquals(2, llmProvider.callCount);
+        assertEquals("Short reply", llmProvider.lastMessages.get(1).getContent());
+    }
+
+    @Test
     void testTtsErrorFollowedByCompleteIsIgnored() {
         getSttProvider().simulateFinal(getSttProvider().getCurrentTurnId(), "Hello");
         FakeTtsProvider tts = ttsProviders.get(0);

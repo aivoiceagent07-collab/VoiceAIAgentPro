@@ -10,6 +10,10 @@ public interface StreamingTtsProvider {
     
     void setListener(TtsListener listener);
     
+    default Double getConnectionLatencyMs() {
+        return null;
+    }
+
     interface TtsListener {
         void onAudioChunk(byte[] audioData);
         void onComplete();

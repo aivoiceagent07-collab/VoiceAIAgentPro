@@ -29,4 +29,9 @@ public class RealtimeSessionRegistry {
                 webSocketSessionId, session.getSentFrames(), session.getReceivedFrames());
         }
     }
+
+    public boolean hasActiveSessionsForAgent(String agentId) {
+        return sessions.values().stream()
+                .anyMatch(session -> session.getAgentId().equals(agentId));
+    }
 }

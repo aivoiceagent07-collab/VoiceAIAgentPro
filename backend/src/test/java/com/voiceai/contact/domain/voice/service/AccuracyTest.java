@@ -17,7 +17,7 @@ import static org.mockito.ArgumentMatchers.*;
 
 @SpringBootTest(properties = {
     "SARVAM_API_KEY=dummy-sarvam-key-12345",
-    "GROQ_API_KEY=dummy-groq-key-67890"
+    "OPENROUTER_API_KEY=mock-openrouter-key"
 })
 public class AccuracyTest {
 

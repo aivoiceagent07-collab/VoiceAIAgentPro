@@ -55,7 +55,13 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
     };
     
     player.onPlaybackStateChange = (isPlaying, purpose, generation) => {
-       if (!isPlaying) {
+       const effectiveGen = generation ?? activePlaybackGenerationRef.current;
+       if (isPlaying) {
+           console.log(`[AUDIO_LIFECYCLE] PLAYBACK_STARTED generation=${effectiveGen}`);
+           client.sendPlaybackStarted(effectiveGen);
+       } else {
+           console.log(`[AUDIO_LIFECYCLE] PLAYBACK_COMPLETED generation=${effectiveGen}`);
+           client.sendPlaybackCompleted(effectiveGen);
            if (purpose === "CLOSING") {
                console.log(`[AUDIO_LIFECYCLE] CLOSING_PLAYBACK_COMPLETE generation=${generation}`);
                if (activePlaybackGenerationRef.current === generation && !closingPlaybackCompletionSentRef.current) {
@@ -92,6 +98,7 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
        if (text && text.trim() !== "" && text !== "[Silence]") {
            setMessages(prev => [...prev, {role, content: text}]);
            if (role === 'user') {
+              setErrorMsg("");
               currentAudioGenerationRef.current += 1;
               activePlaybackGenerationRef.current = currentAudioGenerationRef.current;
               closingPlaybackCompletionSentRef.current = false;
@@ -110,9 +117,15 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
        player.playChunk(pcmData);
     };
     
-    client.onError = (code, msg) => {
+    client.onError = (code, msg, recoverable) => {
        console.error("Realtime error:", code, msg);
        setErrorMsg(msg);
+       if (code === "llm_failed" && recoverable) {
+           activePlaybackGenerationRef.current = -1;
+           player.clear();
+           setState("LISTENING");
+           return;
+       }
        setState("ERROR");
        stopInteraction(true);
     };
@@ -296,6 +309,9 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
              )}
           </div>
 
+          {errorMsg && state !== "ERROR" && (
+            <p role="status" className="text-center text-red-500">{errorMsg}</p>
+          )}
           <div className="mt-auto shrink-0 flex flex-col justify-center items-center py-2 h-[120px]">
             {state === "IDLE" && (
               <Button 

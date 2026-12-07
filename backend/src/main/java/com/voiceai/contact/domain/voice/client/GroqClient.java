@@ -3,13 +3,17 @@ package com.voiceai.contact.domain.voice.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voiceai.contact.domain.voice.dto.LlmExtractionResponse;
+import com.voiceai.contact.domain.realtime.provider.config.LlmProviderSettings;
+import com.voiceai.contact.domain.realtime.provider.config.LlmConfig;
+import com.voiceai.contact.domain.realtime.provider.openrouter.OpenRouterApiException;
 import com.voiceai.contact.domain.voice.model.SessionState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.client.ResourceAccessException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,25 +25,75 @@ public class GroqClient {
 
     private static final Logger log = LoggerFactory.getLogger(GroqClient.class);
 
-    @Value("${GROQ_API_KEY:}")
-    private String groqApiKey;
+    private final LlmProviderSettings llmSettings;
 
     private final RestTemplate restTemplate;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    public GroqClient(RestTemplate restTemplate) {
+    public GroqClient(RestTemplate restTemplate, LlmProviderSettings llmSettings) {
         this.restTemplate = restTemplate;
+        this.llmSettings = llmSettings;
+    }
+
+    private String complete(Map<String, Object> body, String sessionId) throws Exception {
+        if (!llmSettings.hasKey()) {
+            throw new IllegalStateException("Selected LLM provider API key is missing.");
+        }
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(llmSettings.apiKey());
+        body.put("model", llmSettings.defaultModel());
+        int maxTokens = llmSettings.maxTokens(LlmConfig.Kind.LEGACY);
+        if (llmSettings.isOpenRouter()) {
+            body.put("provider", llmSettings.routing());
+            body.put("max_tokens", maxTokens);
+        }
+        LlmConfig request = new LlmConfig(llmSettings.defaultModel(), null, null, LlmConfig.Kind.LEGACY, sessionId, null);
+
+        try {
+            ResponseEntity<String> response = restTemplate.postForEntity(llmSettings.chatEndpoint(),
+                    new HttpEntity<>(body, headers), String.class);
+            JsonNode root = mapper.readTree(response.getBody());
+            if (llmSettings.isOpenRouter() && root.hasNonNull("error")) {
+                throw providerFailure(response.getStatusCode().value(), root, response.getHeaders(), request, maxTokens);
+            }
+            return root.path("choices").path(0).path("message").path("content").asText();
+        } catch (RestClientResponseException failure) {
+            int status = failure.getStatusCode().value();
+            if (llmSettings.isOpenRouter()) {
+                JsonNode error = mapper.missingNode();
+                try {
+                    JsonNode root = mapper.readTree(failure.getResponseBodyAsString());
+                    if (root != null) {
+                        error = root;
+                    }
+                } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+                    // Gateway errors can have a non-JSON response.
+                }
+                throw providerFailure(status, error, failure.getResponseHeaders(), request, maxTokens);
+            }
+            throw new IllegalStateException("LLM provider returned HTTP " + status + ".");
+        } catch (ResourceAccessException failure) {
+            if (!llmSettings.isOpenRouter()) throw failure;
+            OpenRouterApiException error = OpenRouterApiException.local(OpenRouterApiException.Category.UNAVAILABLE,
+                    false, "Legacy completion connection failed.", null, null, null, null, null, llmSettings.apiKey());
+            error.log(log, request, maxTokens, llmSettings.apiKey());
+            throw error;
+        }
+    }
+
+    private OpenRouterApiException providerFailure(int status, JsonNode response, HttpHeaders headers,
+                                                   LlmConfig request, int maxTokens) {
+        HttpHeaders safeHeaders = headers == null ? HttpHeaders.EMPTY : headers;
+        OpenRouterApiException error = OpenRouterApiException.fromError(status, response,
+                safeHeaders.getFirst("x-request-id"), safeHeaders.getFirst("x-generation-id"), null,
+                safeHeaders.getFirst("retry-after"), llmSettings.apiKey());
+        error.log(log, request, maxTokens, llmSettings.apiKey());
+        return error;
     }
 
     public LlmExtractionResponse extractGroqEntities(String transcription, String dateContext, SessionState state) {
-        String url = "https://api.groq.com/openai/v1/chat/completions";
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(groqApiKey);
-
         Map<String, Object> body = new HashMap<>();
-        body.put("model", "llama-3.1-8b-instant");
         
         Map<String, String> responseFormat = new HashMap<>();
         responseFormat.put("type", "json_object");
@@ -96,13 +150,8 @@ public class GroqClient {
 
         body.put("messages", messages);
 
-        HttpEntity<Map<String, Object>> requestEntity = new HttpEntity<>(body, headers);
-
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(url, requestEntity, String.class);
-            JsonNode root = mapper.readTree(response.getBody());
-            String jsonOutput = root.path("choices").path(0).path("message").path("content").asText();
-            log.debug("Extracted JSON: {}", jsonOutput);
+            String jsonOutput = complete(body, state.getSessionId());
             try {
                 JsonNode j = mapper.readTree(jsonOutput);
                 LlmExtractionResponse r = new LlmExtractionResponse();
@@ -120,24 +169,17 @@ public class GroqClient {
                 }
                 return r;
             } catch (Exception parseEx) {
-                log.error("Field-level parse failed, returning empty: {}", parseEx.getMessage());
+                log.error("LLM extraction returned an invalid JSON object.");
                 return new LlmExtractionResponse();
             }
         } catch (Exception e) {
-            log.error("Groq combined Extraction Error: {}", e.getMessage());
+            log.error("LLM extraction failed: {}", safeMessage(e));
             return new LlmExtractionResponse();
         }
     }
 
     public String classifyDepartment(String transcription) {
-        String url = "https://api.groq.com/openai/v1/chat/completions";
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(groqApiKey);
-
         Map<String, Object> body = new HashMap<>();
-        body.put("model", "llama-3.1-8b-instant");
         
         List<Map<String, String>> messages = new ArrayList<>();
 
@@ -163,13 +205,8 @@ public class GroqClient {
 
         body.put("messages", messages);
 
-        HttpEntity<Map<String, Object>> requestEntity = new HttpEntity<>(body, headers);
-
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(url, requestEntity, String.class);
-            JsonNode root = mapper.readTree(response.getBody());
-            String text = root.path("choices").path(0).path("message").path("content").asText().trim();
-            log.debug("Fallback Department Classify output: {}", text);
+            String text = complete(body, null).trim();
             for (String d : List.of("Orthopedic", "Cardiology", "Neurology", "Dermatology", "General Physician", "Pediatrics")) {
                 if (text.toLowerCase().contains(d.toLowerCase())) {
                     return d;
@@ -177,20 +214,17 @@ public class GroqClient {
             }
             return "General Physician";
         } catch (Exception e) {
-            log.error("Fallback Department Classify Error: {}", e.getMessage());
+            log.error("LLM department classification failed: {}", safeMessage(e));
             return "General Physician";
         }
     }
 
+    private static String safeMessage(Exception error) {
+        return error instanceof OpenRouterApiException ? error.getMessage() : error.getClass().getSimpleName();
+    }
+
     public String generateGroqResponse(String contextStr) throws Exception {
-        String url = "https://api.groq.com/openai/v1/chat/completions";
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(groqApiKey);
-
         Map<String, Object> body = new HashMap<>();
-        body.put("model", "llama-3.1-8b-instant");
         
         List<Map<String, String>> messages = new ArrayList<>();
 
@@ -228,14 +262,10 @@ public class GroqClient {
 
         body.put("messages", messages);
 
-        HttpEntity<Map<String, Object>> requestEntity = new HttpEntity<>(body, headers);
-
         try {
-            ResponseEntity<String> response = restTemplate.postForEntity(url, requestEntity, String.class);
-            JsonNode root = mapper.readTree(response.getBody());
-            return root.path("choices").path(0).path("message").path("content").asText().trim();
+            return complete(body, null).trim();
         } catch (Exception e) {
-            throw new Exception("Groq NLG Error: " + e.getMessage());
+            throw new Exception("LLM response generation failed: " + safeMessage(e));
         }
     }
 }

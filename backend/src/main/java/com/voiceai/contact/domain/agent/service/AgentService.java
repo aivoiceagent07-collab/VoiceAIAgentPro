@@ -22,11 +22,13 @@ public class AgentService {
     private final AgentRepository agentRepository;
     private final AgentConfigRepository agentConfigRepository;
     private final ProviderCapabilityService capabilityService;
+    private final com.voiceai.contact.domain.realtime.transport.RealtimeSessionRegistry sessionRegistry;
 
-    public AgentService(AgentRepository agentRepository, AgentConfigRepository agentConfigRepository, ProviderCapabilityService capabilityService) {
+    public AgentService(AgentRepository agentRepository, AgentConfigRepository agentConfigRepository, ProviderCapabilityService capabilityService, com.voiceai.contact.domain.realtime.transport.RealtimeSessionRegistry sessionRegistry) {
         this.agentRepository = agentRepository;
         this.agentConfigRepository = agentConfigRepository;
         this.capabilityService = capabilityService;
+        this.sessionRegistry = sessionRegistry;
     }
 
     @Transactional
@@ -46,7 +48,7 @@ public class AgentService {
         config.setSttModel("saaras:v3-realtime");
         config.setTtsModel("bulbul:v3");
         config.setVoiceId(capabilityService.getDefaultVoiceForLanguage("en-IN"));
-        config.setLlmModel("llama-3.3-70b-versatile");
+        config.setLlmModel(capabilityService.getDefaultLlmModel());
         config.setLlmTemperature(0.7);
         config.setSystemPrompt("You are a helpful Voice AI assistant participating in a real-time voice call. You can hear the user and the user can hear you. Always respond conversationally and concisely as if speaking aloud. If the user speaks in Hindi, respond in Hindi. Never say you can only read text.");
         
@@ -67,6 +69,18 @@ public class AgentService {
         return agentRepository.findById(id)
                 .map(this::mapToDto)
                 .orElseThrow(() -> new IllegalArgumentException("Agent not found"));
+    }
+
+    @Transactional
+    public void deleteAgent(UUID id) {
+        AgentEntity agent = agentRepository.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("Agent not found"));
+
+        if (sessionRegistry.hasActiveSessionsForAgent(id.toString())) {
+            throw new IllegalStateException("Cannot delete agent with active realtime sessions");
+        }
+
+        agentRepository.delete(agent);
     }
 
     @Transactional(readOnly = true)

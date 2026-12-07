@@ -49,6 +49,11 @@ public class FakeLlmProvider implements StreamingLlmProvider {
         if (listener != null) listener.onComplete();
     }
 
+    public void simulateComplete(int turnId, String finishReason) {
+        if (turnId != currentTurnId) return;
+        if (listener != null) listener.onComplete(finishReason);
+    }
+
     public void simulateError(int turnId, Throwable t) {
         if (turnId != currentTurnId) return;
         if (listener != null) listener.onError(t);

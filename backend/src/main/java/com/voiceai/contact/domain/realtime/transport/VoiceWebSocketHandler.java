@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.voiceai.contact.domain.agent.service.AgentMapperService;
 import com.voiceai.contact.domain.provider.service.ProviderCapabilityService;
+import com.voiceai.contact.domain.provider.exception.InvalidProviderCapabilityException;
 import com.voiceai.contact.domain.realtime.runtime.AgentRuntime;
 import com.voiceai.contact.domain.realtime.runtime.AgentRuntimeConfig;
 import com.voiceai.contact.domain.realtime.runtime.AgentRuntimeFactory;
@@ -56,12 +57,26 @@ public class VoiceWebSocketHandler extends AbstractWebSocketHandler {
             String eventType = root.get("event").asText();
             if ("session.start".equals(eventType)) {
                 handleSessionStart(session, root);
-        } else if ("closing_playback_complete".equals(eventType)) {
-            sessionRegistry.get(session.getId()).ifPresent(rs -> {
-                if (rs.getAgentRuntime() != null) {
-                    rs.getAgentRuntime().acknowledgeClosingPlayback();
-                }
-            });
+            } else if ("closing_playback_complete".equals(eventType)) {
+                sessionRegistry.get(session.getId()).ifPresent(rs -> {
+                    if (rs.getAgentRuntime() != null) {
+                        rs.getAgentRuntime().acknowledgeClosingPlayback();
+                    }
+                });
+            } else if ("playback_started".equals(eventType)) {
+                int generation = root.has("generation") ? root.get("generation").asInt() : 0;
+                sessionRegistry.get(session.getId()).ifPresent(rs -> {
+                    if (rs.getAgentRuntime() != null) {
+                        rs.getAgentRuntime().onBrowserPlaybackStarted(generation);
+                    }
+                });
+            } else if ("playback_completed".equals(eventType)) {
+                int generation = root.has("generation") ? root.get("generation").asInt() : 0;
+                sessionRegistry.get(session.getId()).ifPresent(rs -> {
+                    if (rs.getAgentRuntime() != null) {
+                        rs.getAgentRuntime().onBrowserPlaybackCompleted(generation);
+                    }
+                });
             } else {
                 sendError(session, "unsupported_event", "Unsupported event type: " + eventType);
             }
@@ -87,7 +102,10 @@ public class VoiceWebSocketHandler extends AbstractWebSocketHandler {
         try {
             java.util.UUID agentId = java.util.UUID.fromString(agentIdStr);
             config = agentMapperService.getRuntimeConfig(agentId);
-        } catch (IllegalArgumentException e) { 
+        } catch (InvalidProviderCapabilityException e) {
+            sendError(session, "llm_model_unavailable", e.getMessage());
+            return;
+        } catch (IllegalArgumentException e) {
             sendError(session, "invalid_agent", "Agent not found or invalid");
             return;
         }
@@ -103,6 +121,9 @@ public class VoiceWebSocketHandler extends AbstractWebSocketHandler {
         }
         
         AgentRuntime agentRuntime = agentRuntimeFactory.createRuntime();
+        if (root.has("testCaseId")) {
+            agentRuntime.setTestCaseId(root.get("testCaseId").asText());
+        }
         agentRuntime.initialize(session.getId(), config, realtimeSession);
         agentRuntime.startSession();
         realtimeSession.setAgentRuntime(agentRuntime);
@@ -134,7 +155,7 @@ public class VoiceWebSocketHandler extends AbstractWebSocketHandler {
 
         // Phase 1E: Pass audio to STT Provider
         AgentRuntime runtime = realtimeSession.getAgentRuntime();
-        if (runtime != null) {
+        if (runtime != null && !runtime.hasFatalSttFailure()) {
             byte[] pcmData = new byte[message.getPayload().remaining()];
             message.getPayload().get(pcmData);
             // reset position to let the echo below read it again
@@ -148,6 +169,9 @@ public class VoiceWebSocketHandler extends AbstractWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
         log.error("[INSTRUMENT_WS] Backend observed WebSocket connection closed: {}, status: {}", session.getId(), status, new Exception("Stack Trace"));
         sessionRegistry.get(session.getId()).ifPresent(realtimeSession -> {
+            if (realtimeSession.getAgentRuntime() != null) {
+                realtimeSession.getAgentRuntime().onSessionClosed();
+            }
             realtimeSession.closeSession();
             realtimeSession.logFinalForwardingSummary();
         });

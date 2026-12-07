@@ -45,6 +45,10 @@ class AgentRuntimeIntentTest {
         assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("I'm done, thank you."));
         assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("Goodbye."));
         assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("Disconnect the call."));
+        assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("No, thank you."));
+        assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("No thanks."));
+        assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("nhi dhanyawad"));
+        assertEquals(AgentRuntime.IntentClass.END_CONVERSATION, runtime.classifyIntent("नहीं, धन्यवाद।"));
     }
 
     @Test
