@@ -180,7 +180,7 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                                 log.info("[TTS_LIFECYCLE] TTS_CONFIG_SENT providerId={} payload={}", providerId, configJson);
                             } catch (Exception e) {
                                 state.set(TtsState.FAILED);
-                                log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=config error={}", providerId, e.getMessage());
+                                log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=config error={}", providerId, e.getClass().getSimpleName());
                                 if (listener != null) listener.onError(e);
                             }
                             
@@ -209,7 +209,6 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                                 try {
                                     ObjectNode msg = (ObjectNode) objectMapper.readTree(jsonStr);
                                     String type = msg.has("type") ? msg.get("type").asText() : "unknown";
-                                    log.info("[TTS_INBOUND] type={} length={} ts={}", type, jsonStr.length(), System.currentTimeMillis());
 
                                     if ("audio".equals(type)) {
                                         if (msg.has("data") && msg.get("data").has("audio")) {
@@ -229,8 +228,6 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                                             c = dataNode.has("code") ? dataNode.get("code").asText() : "";
                                             req = dataNode.has("request_id") ? dataNode.get("request_id").asText() : "";
                                         }
-                                        log.info("[TTS_TRACE] providerId={} EVENT=SARVAM_ERROR state={} code={} requestId={} message=\"{}\" ts={}", providerId, state.get(), c, req, m, System.currentTimeMillis());
-                                        log.error("[TTS_ERROR] type=error message={} ts={}", jsonStr, System.currentTimeMillis());
                                         if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
                                             String errMsg = String.format("%s (code: %s, request_id: %s)", m, c, req);
                                             if (listener != null) listener.onError(new RuntimeException("Provider Error: " + errMsg));
@@ -251,7 +248,7 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                                         }
                                     }
                                 } catch (Exception e) {
-                                    log.error("[TTS_ERROR] type={} message={} ts={}", e.getClass().getSimpleName(), e.getMessage(), System.currentTimeMillis());
+                                    log.error("[TTS_ERROR] type={} message={} ts={}", e.getClass().getSimpleName(), e.getClass().getSimpleName(), System.currentTimeMillis());
                                 }
                             }
                             return WebSocket.Listener.super.onText(webSocket, data, last);
@@ -260,8 +257,8 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                         @Override
                         public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
                             TtsState prevState = state.getAndSet(TtsState.CLOSED);
-                            log.info("[TTS_TRACE] providerId={} EVENT=CLOSE status={} reason=\"{}\" prevState={} ts={}", providerId, statusCode, reason, prevState, System.currentTimeMillis());
-                            log.info("[TTS_CLOSE] code={} reason=\"{}\" ts={}", statusCode, reason, System.currentTimeMillis());
+                            log.info("[TTS_TRACE] providerId={} EVENT=CLOSE status={} prevState={} ts={}", providerId, statusCode, prevState, System.currentTimeMillis());
+                            log.info("[TTS_CLOSE] code={} ts={}", statusCode, System.currentTimeMillis());
                             if (prevState != TtsState.FAILED && prevState != TtsState.CLOSED && listener != null) {
                                 listener.onComplete();
                             }
@@ -270,9 +267,9 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
 
                         @Override
                         public void onError(WebSocket webSocket, Throwable error) {
-                            log.error("[TTS_ERROR] type={} message=\"{}\" ts={}", error.getClass().getSimpleName(), error.getMessage(), System.currentTimeMillis());
+                            log.error("[TTS_ERROR] type={} message=\"{}\" ts={}", error.getClass().getSimpleName(), error.getClass().getSimpleName(), System.currentTimeMillis());
                             if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
-                                log.error("[TTS_LIFECYCLE] TTS_ERROR providerId={} error={}", providerId, error.getMessage(), error);
+                                log.error("[TTS_LIFECYCLE] TTS_ERROR providerId={} error={}", providerId, error.getClass().getSimpleName());
                                 if (listener != null) listener.onError(error);
                             }
                         }
@@ -280,7 +277,7 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                     .orTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .exceptionally(ex -> {
                         if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
-                            log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=connect timeout/error={}", providerId, ex.getMessage());
+                            log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=connect timeout/error={}", providerId, ex.getClass().getSimpleName());
                             if (listener != null) listener.onError(ex);
                         }
                         return null;
@@ -312,8 +309,6 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
             log.info("[TTS_TRACE] providerId={} EVENT=TEXT_SEND sequence={} length={} state={} ts={}", providerId, seq, text.length(), state.get(), System.currentTimeMillis());
             
             String escaped = text.replace("\n", "<NEWLINE>").replace("\r", "<CR>").replace("\t", "<TAB>");
-            String preview = escaped.length() > 20 ? escaped.substring(0, 20) + "..." : escaped;
-            log.info("[TTS_TEXT_SEND] seq={} length={} preview=\"{}\" ts={}", seq, text.length(), preview, System.currentTimeMillis());
 
             ObjectNode textData = objectMapper.createObjectNode();
             textData.put("text", text);
@@ -329,17 +324,17 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                     log.info("[TTS_TEXT_SEND_RESULT] seq={} result=SUCCESS ts={}", seq, System.currentTimeMillis());
                 })
                 .exceptionally(ex -> {
-                    log.error("[TTS_TEXT_SEND_RESULT] seq={} result=FAILURE error={} ts={}", seq, ex.getMessage(), System.currentTimeMillis());
+                    log.error("[TTS_TEXT_SEND_RESULT] seq={} result=FAILURE error={} ts={}", seq, ex.getClass().getSimpleName(), System.currentTimeMillis());
                     if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
-                        log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_text error={}", providerId, ex.getMessage());
+                        log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_text error={}", providerId, ex.getClass().getSimpleName());
                         if (listener != null) listener.onError(ex);
                     }
                     return null;
                 });
         } catch (Exception e) {
-            log.error("[TTS_ERROR] type={} message={} ts={}", e.getClass().getSimpleName(), e.getMessage(), System.currentTimeMillis());
+            log.error("[TTS_ERROR] type={} message={} ts={}", e.getClass().getSimpleName(), e.getClass().getSimpleName(), System.currentTimeMillis());
             if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
-                log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_text_exception error={}", providerId, e.getMessage(), e);
+                log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_text_exception error={}", providerId, e.getClass().getSimpleName());
                 if (listener != null) listener.onError(e);
             }
         }
@@ -475,17 +470,17 @@ public class SarvamStreamingTtsProvider implements StreamingTtsProvider {
                         log.info("[TTS_LIFECYCLE] TTS_FLUSH providerId={}", providerId);
                     })
                     .exceptionally(ex -> {
-                        log.error("[TTS_TEXT_SEND_RESULT] seq={} result=FAILURE (flush) error={} ts={}", seq, ex.getMessage(), System.currentTimeMillis());
+                        log.error("[TTS_TEXT_SEND_RESULT] seq={} result=FAILURE (flush) error={} ts={}", seq, ex.getClass().getSimpleName(), System.currentTimeMillis());
                         if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
-                            log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_flush error={}", providerId, ex.getMessage());
+                            log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_flush error={}", providerId, ex.getClass().getSimpleName());
                             if (listener != null) listener.onError(ex);
                         }
                         return null;
                     });
             } catch (Exception e) {
-                log.error("[TTS_ERROR] type={} message={} ts={}", e.getClass().getSimpleName(), e.getMessage(), System.currentTimeMillis());
+                log.error("[TTS_ERROR] type={} message={} ts={}", e.getClass().getSimpleName(), e.getClass().getSimpleName(), System.currentTimeMillis());
                 if (state.getAndSet(TtsState.FAILED) != TtsState.FAILED) {
-                    log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_flush_exception error={}", providerId, e.getMessage(), e);
+                    log.error("[TTS_LIFECYCLE] TTS_FAILED providerId={} phase=send_flush_exception error={}", providerId, e.getClass().getSimpleName());
                     if (listener != null) listener.onError(e);
                 }
             }

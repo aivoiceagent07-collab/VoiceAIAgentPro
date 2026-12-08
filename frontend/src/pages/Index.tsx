@@ -2,7 +2,7 @@ import { Button } from "@/shared/components/ui/button";
 import { Card, CardContent } from "@/shared/components/ui/card";
 import { Input } from "@/shared/components/ui/input";
 import { Textarea } from "@/shared/components/ui/textarea";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import EnhancedInquiryForm from "@/features/contact/components/EnhancedInquiryForm";
 import VoiceDemoModal from "@/features/voice/components/VoiceDemoModal";
@@ -21,6 +21,21 @@ const Index = () => {
   const [showEnhancedForm, setShowEnhancedForm] = useState(false);
   const [showVoiceDemo, setShowVoiceDemo] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [contactEnabled, setContactEnabled] = useState(false);
+
+  useEffect(() => {
+    const request = new AbortController();
+    fetch("/api/features", { signal: request.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(features => {
+        if (features?.contactEnabled === true) setContactEnabled(true);
+      })
+      .catch(() => {
+        // Keep contact actions disabled until the server confirms availability.
+      });
+    return () => request.abort();
+  }, []);
+
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,7 +60,8 @@ const Index = () => {
   };
 
   const handleGetStartedClick = () => {
-    setShowEnhancedForm(true);
+    if (contactEnabled) setShowEnhancedForm(true);
+    else navigate("/workspace");
   };
 
   return (
@@ -292,6 +308,7 @@ const Index = () => {
         </div>
       </section>
 
+      {contactEnabled && (
       <section id="contact" className="py-20 bg-white">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="text-center mb-12">
@@ -378,6 +395,7 @@ const Index = () => {
           </Card>
         </div>
       </section>
+      )}
 
       
       <footer className="bg-gray-900 text-white py-12">
@@ -416,7 +434,7 @@ const Index = () => {
         </div>
       </footer>
 
-      {showEnhancedForm && (
+      {contactEnabled && showEnhancedForm && (
         <EnhancedInquiryForm onClose={() => setShowEnhancedForm(false)} />
       )}
       

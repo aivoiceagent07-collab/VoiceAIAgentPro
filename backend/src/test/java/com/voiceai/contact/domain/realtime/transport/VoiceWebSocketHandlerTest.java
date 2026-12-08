@@ -213,4 +213,66 @@ class VoiceWebSocketHandlerTest {
         
         assertTrue(sessionRegistry.get("ws-123").isEmpty());
     }
+    @Test
+    void admissionIsAtomicAndCleanupAllowsAnotherSession() throws Exception {
+        var limits = new com.voiceai.contact.domain.realtime.runtime.VoiceLimits(3, 10, 1, 600, 30);
+        handler = new VoiceWebSocketHandler(agentMapperService, sessionRegistry, objectMapper,
+                agentRuntimeFactory, providerCapabilityService, limits);
+        var secondSocket = mock(WebSocketSession.class);
+        when(secondSocket.getId()).thenReturn("ws-second");
+        when(secondSocket.isOpen()).thenReturn(true);
+        var agentId = java.util.UUID.randomUUID();
+        when(agentMapperService.getRuntimeConfig(agentId)).thenReturn(mock(AgentRuntimeConfig.class));
+        var start = new TextMessage(objectMapper.createObjectNode().put("event", "session.start")
+                .put("agentId", agentId.toString()).toString());
+        try {
+            java.util.concurrent.CompletableFuture.allOf(
+                    java.util.concurrent.CompletableFuture.runAsync(() -> startUnchecked(webSocketSession, start)),
+                    java.util.concurrent.CompletableFuture.runAsync(() -> startUnchecked(secondSocket, start))
+            ).get(5, java.util.concurrent.TimeUnit.SECONDS);
+            verify(agentRuntimeFactory, times(1)).createRuntime();
+            boolean firstWon = sessionRegistry.get("ws-123").isPresent();
+            var winner = firstWon ? webSocketSession : secondSocket;
+            var loser = firstWon ? secondSocket : webSocketSession;
+            doThrow(new java.io.IOException("fixture close failure")).when(winner).close(any());
+            handler.handleTransportError(winner, new java.io.IOException("fixture"));
+            handler.afterConnectionClosed(winner, CloseStatus.NORMAL);
+            handler.handleTextMessage(loser, start);
+            verify(agentRuntimeFactory, times(2)).createRuntime();
+            handler.afterConnectionClosed(loser, CloseStatus.NORMAL);
+        } finally {
+            handler.stopDeadlineScheduler();
+        }
+    }
+
+    @Test
+    void durationExpiresAndStartupFailureDoesNotReserveSlot() throws Exception {
+        var limits = new com.voiceai.contact.domain.realtime.runtime.VoiceLimits(3, 10, 1, 1, 30);
+        handler = new VoiceWebSocketHandler(agentMapperService, sessionRegistry, objectMapper,
+                agentRuntimeFactory, providerCapabilityService, limits);
+        var runtime = mock(com.voiceai.contact.domain.realtime.runtime.AgentRuntime.class);
+        when(agentRuntimeFactory.createRuntime()).thenThrow(new IllegalStateException("fixture")).thenReturn(runtime);
+        var agentId = java.util.UUID.randomUUID();
+        when(agentMapperService.getRuntimeConfig(agentId)).thenReturn(mock(AgentRuntimeConfig.class));
+        var start = new TextMessage(objectMapper.createObjectNode().put("event", "session.start")
+                .put("agentId", agentId.toString()).toString());
+        try {
+            handler.handleTextMessage(webSocketSession, start);
+            assertTrue(sessionRegistry.get("ws-123").isEmpty());
+            handler.handleTextMessage(webSocketSession, start);
+            assertTrue(sessionRegistry.get("ws-123").isPresent());
+            verify(runtime, timeout(2500)).terminateSession(eq("session_duration_limit"), anyString());
+            verify(webSocketSession, timeout(2500).times(2)).close(any());
+        } finally {
+            handler.stopDeadlineScheduler();
+        }
+    }
+
+    private void startUnchecked(WebSocketSession socket, TextMessage message) {
+        try {
+            handler.handleTextMessage(socket, message);
+        } catch (Exception error) {
+            throw new AssertionError(error);
+        }
+    }
 }

@@ -29,6 +29,7 @@ public class AgentRuntimeClassifierConcurrencyTest {
     @SuppressWarnings("unchecked")
     void setup() {
         sttProvider = mock(StreamingSttProvider.class);
+        when(sttProvider.connect(any())).thenCallRealMethod();
         llmProvider = mock(StreamingLlmProvider.class);
         ttsProvider1 = mock(StreamingTtsProvider.class);
         ttsProvider2 = mock(StreamingTtsProvider.class);

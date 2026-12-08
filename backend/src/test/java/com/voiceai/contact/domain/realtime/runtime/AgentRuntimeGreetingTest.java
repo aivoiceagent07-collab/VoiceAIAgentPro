@@ -20,6 +20,7 @@ public class AgentRuntimeGreetingTest {
     void testStartSessionWithoutGreeting() {
         ObjectProvider<StreamingSttProvider> sttFactory = mock(ObjectProvider.class);
         StreamingSttProvider sttProvider = mock(StreamingSttProvider.class);
+        when(sttProvider.connect(any())).thenCallRealMethod();
         when(sttFactory.getObject()).thenReturn(sttProvider);
         
         ObjectProvider<StreamingTtsProvider> ttsFactory = mock(ObjectProvider.class);
@@ -47,6 +48,7 @@ public class AgentRuntimeGreetingTest {
     void testStartSessionWithGreeting() {
         ObjectProvider<StreamingSttProvider> sttFactory = mock(ObjectProvider.class);
         StreamingSttProvider sttProvider = mock(StreamingSttProvider.class);
+        when(sttProvider.connect(any())).thenCallRealMethod();
         when(sttFactory.getObject()).thenReturn(sttProvider);
         
         ObjectProvider<StreamingTtsProvider> ttsFactory = mock(ObjectProvider.class);
@@ -83,6 +85,7 @@ public class AgentRuntimeGreetingTest {
     void testGreetingBargeIn() {
         ObjectProvider<StreamingSttProvider> sttFactory = mock(ObjectProvider.class);
         StreamingSttProvider sttProvider = mock(StreamingSttProvider.class);
+        when(sttProvider.connect(any())).thenCallRealMethod();
         when(sttFactory.getObject()).thenReturn(sttProvider);
         
         ObjectProvider<StreamingTtsProvider> ttsFactory = mock(ObjectProvider.class);
@@ -118,6 +121,7 @@ public class AgentRuntimeGreetingTest {
     void testGreetingTtsFailure() {
         ObjectProvider<StreamingSttProvider> sttFactory = mock(ObjectProvider.class);
         StreamingSttProvider sttProvider = mock(StreamingSttProvider.class);
+        when(sttProvider.connect(any())).thenCallRealMethod();
         when(sttFactory.getObject()).thenReturn(sttProvider);
         
         ObjectProvider<StreamingTtsProvider> ttsFactory = mock(ObjectProvider.class);
@@ -153,6 +157,7 @@ public class AgentRuntimeGreetingTest {
     void testGreetingSessionClosure() {
         ObjectProvider<StreamingSttProvider> sttFactory = mock(ObjectProvider.class);
         StreamingSttProvider sttProvider = mock(StreamingSttProvider.class);
+        when(sttProvider.connect(any())).thenCallRealMethod();
         when(sttFactory.getObject()).thenReturn(sttProvider);
         
         ObjectProvider<StreamingTtsProvider> ttsFactory = mock(ObjectProvider.class);

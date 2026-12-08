@@ -12,7 +12,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/contact")
-@CrossOrigin(origins = "*") // Allows calls from any frontend port like 5173
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "prototype.contact.enabled", havingValue = "true", matchIfMissing = true)
 public class ContactController {
 
     private final EmailService emailService;
@@ -43,13 +43,9 @@ public class ContactController {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> handleExceptions(Exception ex) {
         Map<String, String> response = new HashMap<>();
-        ex.printStackTrace(); // Log full stack trace
         response.put("status", "error");
-        response.put("message", ex.getMessage() != null ? ex.getMessage() : ex.toString());
+        response.put("message", "Request could not be completed.");
         
-        // Debugging info to verify if .env is properly loaded
-        String loadedUser = System.getProperty("EMAIL_USER");
-        response.put("debug_email_configured", loadedUser != null ? loadedUser : "NOT_LOADED_FROM_ENV");
         
         return ResponseEntity.status(500).body(response);
     }

@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -40,14 +40,22 @@ public class AgentRuntime {
 
     // STT Lifecycle and Resilience
     private final AtomicInteger sttGeneration = new AtomicInteger(1);
-    private final AtomicBoolean reconnectPending = new AtomicBoolean(false);
+    private final Object sttLifecycle = new Object();
+    private final VoiceLimits voiceLimits;
     private final AtomicBoolean isClosed = new AtomicBoolean(false);
     private final AtomicBoolean sttFatalFailure = new AtomicBoolean(false);
-    private final AtomicInteger reconnectAttempts = new AtomicInteger(0);
-    private final ScheduledExecutorService reconnectExecutor = Executors.newSingleThreadScheduledExecutor();
+    private int reconnectAttempts;
+    private final ScheduledExecutorService reconnectExecutor = voiceScheduler();
+
+    private static ScheduledExecutorService voiceScheduler() {
+        var scheduler = new ScheduledThreadPoolExecutor(1);
+        scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
+    }
 
     private final ConversationSilenceConfig silenceConfig;
-    private final ScheduledExecutorService silenceExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final ScheduledExecutorService silenceExecutor = voiceScheduler();
     private java.util.concurrent.ScheduledFuture<?> currentSilenceTask;
     private final AtomicBoolean isListening = new AtomicBoolean(true);
     private final AtomicBoolean hasGeneratedFarewell = new AtomicBoolean(false);
@@ -124,6 +132,19 @@ public class AgentRuntime {
             TurnController turnController,
             ConversationSilenceConfig silenceConfig,
             VoiceMetricsService metricsService) {
+        this(sttProviderFactory, llmProvider, ttsProviderFactory, turnController, silenceConfig,
+                metricsService, VoiceLimits.defaults());
+    }
+
+    public AgentRuntime(
+            ObjectProvider<StreamingSttProvider> sttProviderFactory,
+            StreamingLlmProvider llmProvider,
+            ObjectProvider<StreamingTtsProvider> ttsProviderFactory,
+            TurnController turnController,
+            ConversationSilenceConfig silenceConfig,
+            VoiceMetricsService metricsService,
+            VoiceLimits voiceLimits) {
+        this.voiceLimits = voiceLimits;
         this.sttProviderFactory = sttProviderFactory;
         this.sttProvider = sttProviderFactory.getObject();
         this.llmProvider = llmProvider;
@@ -203,7 +224,7 @@ public class AgentRuntime {
     private final AtomicInteger closingPromptCounter = new AtomicInteger(0);
     private long lastLlmStartTime = 0;
     private long lastTtsStartTime = 0;
-    private Runnable activeTtsCanceller;
+    private volatile Runnable activeTtsCanceller;
 
     private final AtomicReference<String> lastFinalizedText = new AtomicReference<>(null);
     private final AtomicBoolean turnHasNewActivity = new AtomicBoolean(true);
@@ -224,7 +245,6 @@ public class AgentRuntime {
             public void onPartialTranscript(SttEvent event) {
                 if (generation != sttGeneration.get() || isClosed.get()) return;
                 if (!acceptsConversationInput()) return;
-                log.info("[STT] PARTIAL text=\"{}\" id={}", event.getText(), event.getProviderUtteranceId());
                 turnHasNewActivity.set(true);
                 cancelSilenceTimer();
 
@@ -240,7 +260,6 @@ public class AgentRuntime {
             public void onFinalTranscript(SttEvent event) {
                 if (generation != sttGeneration.get() || isClosed.get()) return;
                 if (!tryCancelClosingForBargeIn()) {
-                    log.info("[CLOSING_INPUT_IGNORED] state={} event=FINAL_TRANSCRIPT text=\"{}\"", closingState.get(), event.getText());
                     return;
                 }
                 exitListeningState();
@@ -256,7 +275,6 @@ public class AgentRuntime {
                     lastFinalizedText.set(currentId);
                 } else {
                     if (!turnHasNewActivity.getAndSet(false) && text.equals(lastFinalizedText.get())) {
-                        log.info("[STT] FINAL_DUPLICATE text=\"{}\"", text);
                         return;
                     }
                     lastFinalizedText.set(text);
@@ -269,7 +287,7 @@ public class AgentRuntime {
                 
                 int utteranceIdx = utteranceCounter.incrementAndGet();
                 String turnId = "turn-" + utteranceIdx;
-                log.info("[Pipeline] STT_FINAL sessionId={} utteranceIdx={} text=\"{}\"", sessionId, utteranceIdx, text);
+                log.info("[Pipeline] STT_FINAL sessionId={} utteranceIdx={} length={}", sessionId, utteranceIdx, text.length());
 
                 VoiceTurnMetricsCollector collector = activeTurnCollector.get();
                 if (collector == null || collector.isFinalized()) {
@@ -297,7 +315,6 @@ public class AgentRuntime {
                 collector.recordIntentClassified(intentClass.name(), isExplicitClose(text), intentMs);
 
                 if (intentClass == IntentClass.UNCERTAIN) {
-                    log.info("[Pipeline] Intent uncertain, invoking semantic classifier for text: \"{}\"", text);
                     classifyIntentAndProcess(text, utteranceIdx, turnId, intentClassifyStart, collector);
                 } else {
                     processTurnWithIntent(text, utteranceIdx, turnId, intentClass, collector);
@@ -338,7 +355,7 @@ public class AgentRuntime {
                         if (turnCollector != null) {
                             turnCollector.recordIntentClassified(intent.name(), isExplicitClose(text), totalIntentMs);
                         }
-                        log.info("[Pipeline] Semantic classification result for text \"{}\" is {}", text, intent);
+                        log.info("[Pipeline] Semantic classification result={}", intent);
                         processTurnWithIntent(text, utteranceIdx, turnId, intent, turnCollector);
                     }
                     @Override
@@ -348,7 +365,7 @@ public class AgentRuntime {
                         if (turnCollector != null) {
                             turnCollector.recordIntentClassified(IntentClass.CONTINUE_CONVERSATION.name(), isExplicitClose(text), totalIntentMs);
                         }
-                        log.error("[Pipeline] Semantic classification failed, defaulting to CONTINUE", t);
+                        log.error("[Pipeline] Semantic classification failed, defaulting to CONTINUE type={}", t.getClass().getSimpleName());
                         processTurnWithIntent(text, utteranceIdx, turnId, IntentClass.CONTINUE_CONVERSATION, turnCollector);
                     }
                 });
@@ -362,7 +379,6 @@ public class AgentRuntime {
                 final boolean isClosingIntent = (intent == IntentClass.END_CONVERSATION);
                 
                 if (isClosingIntent) {
-                    log.info("[Pipeline] Recognized explicit closing intent from user: \"{}\"", text);
                     if (hasGeneratedFarewell.getAndSet(true)) {
                         log.info("[Pipeline] Duplicate closing intent detected. Skipping LLM and proceeding to drain.");
                         if (closingState.compareAndSet(ClosingState.NONE, ClosingState.CLOSING_TTS)) {
@@ -376,7 +392,6 @@ public class AgentRuntime {
                 }
 
                 if (intent == IntentClass.CANCEL_CURRENT_REQUEST) {
-                    log.info("[Pipeline] User cancelled current request: \"{}\"", text);
                 }
                 
                 final StreamingTtsProvider turnTtsProvider = ttsProviderFactory.getObject();
@@ -463,13 +478,13 @@ public class AgentRuntime {
                             return;
                         }
                         if (isTerminal.compareAndSet(false, true)) {
-                            log.error("[Pipeline] TTS_ERROR sessionId={} utteranceIdx={}", sessionId, utteranceIdx, t);
+                            log.error("[Pipeline] TTS_ERROR sessionId={} utteranceIdx={} type={}", sessionId, utteranceIdx, t.getClass().getSimpleName());
                             if (turnCollector != null && !turnCollector.isFinalized()) {
-                                VoiceMetricsRecord rec = turnCollector.fail("TTS", "tts_failed", t.getMessage());
+                                VoiceMetricsRecord rec = turnCollector.fail("TTS", "tts_failed", "Text-to-speech generation failed");
                                 finalizeAndRecord(turnCollector, rec);
                             }
                             turnController.cancelTurn();
-                            audioOutput.sendError("tts_failed", "Text-to-speech generation failed: " + t.getMessage());
+                            audioOutput.sendError("tts_failed", "Text-to-speech generation failed.");
                             turnTtsProvider.cancel();
                             enterListeningState();
                         }
@@ -564,7 +579,7 @@ public class AgentRuntime {
                     public void onError(Throwable t) {
                         if (utteranceCounter.get() != currentUtteranceIdx || isCancelled.get()
                                 || !isTerminal.compareAndSet(false, true)) return;
-                        log.error("[Pipeline] LLM_ERROR sessionId={} utteranceIdx={}", sessionId, currentUtteranceIdx, t);
+                        log.error("[Pipeline] LLM_ERROR sessionId={} utteranceIdx={} type={}", sessionId, currentUtteranceIdx, t.getClass().getSimpleName());
                         OpenRouterApiException providerError = t instanceof OpenRouterApiException error ? error : null;
                         String category = providerError == null ? "unknown" : providerError.categoryCode();
                         if (turnCollector != null && !turnCollector.isFinalized()) {
@@ -600,7 +615,6 @@ public class AgentRuntime {
             public void onSpeechStart(SttEvent event) {
                 if (generation != sttGeneration.get() || isClosed.get()) return;
                 if (!tryCancelClosingForBargeIn()) {
-                    log.info("[CLOSING_INPUT_IGNORED] state={} event=SPEECH_START", closingState.get());
                     return;
                 }
                 log.info("STT VAD: Speech Started id={}", event.getProviderUtteranceId());
@@ -647,125 +661,82 @@ public class AgentRuntime {
 
             @Override
             public void onTimeout() {
-                if (generation != sttGeneration.get() || isClosed.get()) return;
-                log.info("[Pipeline] STT_TIMEOUT sessionId={} generation={} - Triggering STT reconnect", sessionId, generation);
-                scheduleSttReconnect("TIMEOUT", generation);
+                sttConnectionFailed(generation, new com.voiceai.contact.domain.realtime.provider.SttFailure(true, 408));
             }
 
             @Override
-            public void onError(Throwable t) {
-                if (generation != sttGeneration.get() || isClosed.get()) return;
-
-                VoiceTurnMetricsCollector collector = activeTurnCollector.get();
-                if (collector != null && !collector.isFinalized()) {
-                    VoiceMetricsRecord rec = collector.fail("STT", "stt_error", t.getMessage());
-                    finalizeAndRecord(collector, rec);
-                }
-
-                if (t instanceof IllegalStateException && t.getMessage() != null && t.getMessage().startsWith("Fatal STT Error")) {
-                    log.error("[Pipeline] FATAL_STT_ERROR sessionId={} generation={} - {}", sessionId, generation, t.getMessage());
-                    sttFatalFailure.set(true);
-                    audioOutput.sendError("stt_fatal_error", "Microphone input cannot be processed due to configuration error.");
-                    try {
-                        if (sttProvider != null) sttProvider.stopStream();
-                    } catch (Exception ignore) {}
-                    return;
-                }
-
-                log.error("[Pipeline] STT_ERROR sessionId={} generation={} - Triggering STT reconnect", sessionId, generation, t);
-                scheduleSttReconnect("ERROR", generation);
+            public void onError(Throwable error) {
+                sttConnectionFailed(generation, error);
             }
         });
     }
 
-    private void scheduleSttReconnect(String reason, int triggerGeneration) {
-        if (isClosed.get()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=closed", sessionId);
-            return;
-        }
-        if (sttFatalFailure.get()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=fatal_failure", sessionId);
-            return;
-        }
-        if (!acceptsConversationInput()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=closing_locked", sessionId);
-            return;
-        }
-        if (reconnectPending.compareAndSet(false, true)) {
-            if (triggerGeneration != sttGeneration.get()) {
-                reconnectPending.set(false);
-                return;
-            }
-            int attempt = reconnectAttempts.incrementAndGet();
-            int delayMs = attempt == 1 ? 0 : Math.min((int)Math.pow(2, attempt - 2) * 500, 5000);
-            int currentGeneration = sttGeneration.get();
-            log.info("[Pipeline] STT_RECONNECT_SCHEDULED session={} generation={} reason={} attempt={} delayMs={}", 
-                     sessionId, currentGeneration, reason, attempt, delayMs);
-            
-            if (delayMs == 0) {
-                performSttReconnect(attempt, currentGeneration);
-            } else {
-                reconnectExecutor.schedule(() -> performSttReconnect(attempt, currentGeneration), delayMs, TimeUnit.MILLISECONDS);
-            }
+    private void connectStt(int generation) {
+        try {
+            sttProvider.connect(new SttConfig(config.language(), config.sttModel())).copy()
+                    .orTimeout(voiceLimits.sttConnectSeconds(), TimeUnit.SECONDS)
+                    .whenComplete((unused, error) -> {
+                        if (error != null) {
+                            sttConnectionFailed(generation, error);
+                        } else {
+                            synchronized (sttLifecycle) {
+                                if (generation != sttGeneration.get() || isClosed.get()) return;
+                                log.info("STT connected session={} retry={}", sessionId, reconnectAttempts);
+                            }
+                        }
+                    });
+        } catch (RuntimeException error) {
+            sttConnectionFailed(generation, error);
         }
     }
 
-    private void performSttReconnect(int attempt, int expectedGeneration) {
-        log.info("[Pipeline] PERFORM_STT_RECONNECT_ENTER attempt={} expectedGen={} currentGen={}", attempt, expectedGeneration, sttGeneration.get());
-        if (isClosed.get()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=closed", sessionId);
-            reconnectPending.set(false);
-            return;
-        }
-        if (sttFatalFailure.get()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=fatal_failure", sessionId);
-            reconnectPending.set(false);
-            return;
-        }
-        if (!acceptsConversationInput()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=closing_locked", sessionId);
-            reconnectPending.set(false);
-            return;
-        }
-        
-        if (expectedGeneration != sttGeneration.get()) {
-            log.info("[Pipeline] STT_RECONNECT_ABORTED session={} reason=generation_mismatch expected={} actual={}", sessionId, expectedGeneration, sttGeneration.get());
-            reconnectPending.set(false);
-            return;
-        }
-        
-        int newGen = sttGeneration.incrementAndGet();
-        log.info("[Pipeline] STT_RECONNECT_START session={} generation={} attempt={}", sessionId, newGen, attempt);
-        
-        try {
-            if (this.sttProvider != null) {
-                try {
-                    this.sttProvider.stopStream();
-                } catch (Exception e) {
-                    log.warn("[Pipeline] Error stopping old STT provider during reconnect", e);
+    private void sttConnectionFailed(int generation, Throwable error) {
+        String terminalReason;
+        synchronized (sttLifecycle) {
+            if (generation != sttGeneration.get() || isClosed.get() || !acceptsConversationInput()) return;
+            var failure = com.voiceai.contact.domain.realtime.provider.SttFailure.transport(error);
+            boolean fatal = !failure.retryable() || (error instanceof IllegalStateException
+                    && error.getMessage() != null && error.getMessage().startsWith("Fatal STT Error"));
+            int replacement = sttGeneration.incrementAndGet();
+            cleanupStep("stop STT", sttProvider::stopStream);
+            log.warn("STT failed session={} retry={} status={} retryable={}",
+                    sessionId, reconnectAttempts, failure.status(), !fatal);
+            if (!fatal && reconnectAttempts < voiceLimits.sttRetries()) {
+                int delayMs = reconnectAttempts == 0 ? 0 : Math.min(500 << (reconnectAttempts - 1), 5000);
+                if (delayMs == 0) {
+                    reconnectStt(replacement);
+                } else {
+                    reconnectExecutor.schedule(() -> reconnectStt(replacement), delayMs, TimeUnit.MILLISECONDS);
                 }
+                return;
             }
-            
-            this.sttProvider = sttProviderFactory.getObject();
-            attachSttListener(this.sttProvider, newGen);
-            this.sttProvider.startStream(new SttConfig(config.language(), config.sttModel()));
-            
-            reconnectAttempts.set(0);
-            reconnectPending.set(false);
-            log.info("[Pipeline] STT_RECONNECT_READY session={} generation={}", sessionId, newGen);
-            log.info("[Pipeline] STT_GENERATION_REPLACED session={} newGeneration={}", sessionId, newGen);
-        } catch (Exception e) {
-            log.error("[Pipeline] STT_RECONNECT_FAILED session={} generation={} attempt={}", sessionId, newGen, attempt, e);
-            reconnectPending.set(false);
-            if (!isClosed.get()) {
-                scheduleSttReconnect("RECONNECT_ERROR", newGen);
+            sttFatalFailure.set(true);
+            terminalReason = fatal ? "stt_fatal_error" : "stt_retries_exhausted";
+        }
+        terminateSession(terminalReason, "Speech recognition is unavailable. Start a new session to try again.");
+    }
+
+    private void reconnectStt(int expectedGeneration) {
+        synchronized (sttLifecycle) {
+            if (expectedGeneration != sttGeneration.get() || isClosed.get() || !acceptsConversationInput()) return;
+            reconnectAttempts++;
+            try {
+                sttProvider = sttProviderFactory.getObject();
+                attachSttListener(sttProvider, expectedGeneration);
+                connectStt(expectedGeneration);
+            } catch (RuntimeException error) {
+                sttConnectionFailed(expectedGeneration, error);
             }
         }
     }
 
     public void startSession() {
-        sttProvider.startStream(new SttConfig(config.language(), config.sttModel()));
-        
+        synchronized (sttLifecycle) {
+            if (isClosed.get()) return;
+            connectStt(sttGeneration.get());
+        }
+        if (isClosed.get() || sttFatalFailure.get()) return;
+
         String greeting = config.openingGreeting();
         if (greeting != null && !greeting.trim().isEmpty()) {
             playOpeningGreeting(greeting.trim());
@@ -777,7 +748,7 @@ public class AgentRuntime {
     private void playOpeningGreeting(String greeting) {
         int utteranceIdx = utteranceCounter.incrementAndGet();
         String turnId = "turn-" + utteranceIdx;
-        log.info("[Pipeline] START_OPENING_GREETING sessionId={} utteranceIdx={} greeting=\"{}\"", sessionId, utteranceIdx, greeting);
+        log.info("[Pipeline] START_OPENING_GREETING sessionId={} utteranceIdx={}", sessionId, utteranceIdx);
         
         turnController.startTurn();
         final StreamingTtsProvider turnTtsProvider = ttsProviderFactory.getObject();
@@ -824,7 +795,7 @@ public class AgentRuntime {
             public void onError(Throwable t) {
                 if (isCancelled.get()) return;
                 if (isTerminal.compareAndSet(false, true)) {
-                    log.error("[Pipeline] GREETING_TTS_ERROR sessionId={}", sessionId, t);
+                    log.error("[Pipeline] GREETING_TTS_ERROR sessionId={} type={}", sessionId, t.getClass().getSimpleName());
                     enterListeningState();
                 }
             }
@@ -872,7 +843,7 @@ public class AgentRuntime {
                 @Override
                 public void onError(Throwable t) {
                     if (utteranceCounter.get() != utteranceIdx) return;
-                    log.error("[Pipeline] LLM_GREETING_ERROR sessionId={}", sessionId, t);
+                    log.error("[Pipeline] LLM_GREETING_ERROR sessionId={} type={}", sessionId, t.getClass().getSimpleName());
                     if (!hasStarted) {
                         if (conversationContext != null) {
                             conversationContext.appendAssistantText(greeting);
@@ -900,29 +871,9 @@ public class AgentRuntime {
 
     
     public void interrupt() {
-        isClosed.set(true);
-        VoiceTurnMetricsCollector collector = activeTurnCollector.get();
-        if (collector != null && !collector.isFinalized()) {
-            VoiceMetricsRecord rec = collector.cancel("INTERRUPTED");
-            finalizeAndRecord(collector, rec);
-        }
-        cancelSilenceTimer();
-        silenceExecutor.shutdownNow();
-        turnController.cancelTurn();
-        llmProvider.cancel();
-        if (conversationContext != null) {
-            conversationContext.cancelAssistantTurn();
-        }
-        if (activeTtsCanceller != null) {
-            activeTtsCanceller.run();
-            activeTtsCanceller = null;
-        }
-        if (sttProvider != null) {
-            sttProvider.stopStream();
-        }
-        reconnectExecutor.shutdownNow();
+        finishSession("INTERRUPTED", null, false);
     }
-    
+
     public StreamingSttProvider getSttProvider() {
         return sttProvider;
     }
@@ -995,7 +946,7 @@ public class AgentRuntime {
             @Override
             public void onError(Throwable t) {
                 if (isCancelled.get()) return;
-                log.error("[Pipeline] SILENCE_PROMPT_ERROR sessionId={}", sessionId, t);
+                log.error("[Pipeline] SILENCE_PROMPT_ERROR sessionId={} type={}", sessionId, t.getClass().getSimpleName());
                 startSecondSilenceTimer();
             }
         });
@@ -1084,7 +1035,7 @@ public class AgentRuntime {
                 }
             }, 10000, TimeUnit.MILLISECONDS);
         }).exceptionally(ex -> {
-            log.error("[SILENCE_TRACE] EVENT=CLOSING_AUDIO_DRAIN_FAILED sessionId={} error={}", sessionId, ex.getMessage());
+            log.error("[SILENCE_TRACE] EVENT=CLOSING_AUDIO_DRAIN_FAILED sessionId={} error={}", sessionId, ex.getClass().getSimpleName());
             terminateSession("AUDIO_DRAIN_FAILED");
             return null;
         });
@@ -1148,43 +1099,57 @@ public class AgentRuntime {
     }
 
     public void terminateSession(String reason) {
-        if (isClosed.compareAndSet(false, true)) {
-            closingState.set(ClosingState.TERMINATED);
-            closingGeneration.incrementAndGet();
-            log.info("[SESSION] TERMINATING reason={} sessionId={} ts={}", reason, sessionId, System.currentTimeMillis());
-            
-            VoiceTurnMetricsCollector collector = activeTurnCollector.get();
-            if (collector != null && !collector.isFinalized()) {
-                if ("USER_SILENCE".equals(reason) || "CLOSING_FLOW".equals(reason)) {
-                    collector.setSessionClosed(true);
-                    VoiceMetricsRecord rec = collector.completeSuccess();
-                    finalizeAndRecord(collector, rec);
-                } else {
-                    VoiceMetricsRecord rec = collector.cancel(reason);
-                    finalizeAndRecord(collector, rec);
-                }
-            }
+        finishSession(reason, null, true);
+    }
 
-            audioOutput.sendControlMessage("{\"event\": \"close_session\"}");
-            
-            cancelSilenceTimer();
-            silenceExecutor.shutdownNow();
-            reconnectExecutor.shutdownNow();
-            turnController.cancelTurn();
-            llmProvider.cancel();
-            if (conversationContext != null) {
-                conversationContext.cancelAssistantTurn();
+    public void terminateSession(String reason, String message) {
+        finishSession(reason, message, true);
+    }
+
+    private void finishSession(String reason, String message, boolean closeTransport) {
+        synchronized (sttLifecycle) {
+            if (!isClosed.compareAndSet(false, true)) return;
+            sttGeneration.incrementAndGet();
+            reconnectExecutor.shutdown();
+            cleanupStep("stop STT", sttProvider::stopStream);
+        }
+        closingState.set(ClosingState.TERMINATED);
+        closingGeneration.incrementAndGet();
+        cancelSilenceTimer();
+        silenceExecutor.shutdown();
+        turnController.cancelTurn();
+        cleanupStep("cancel LLM", llmProvider::cancel);
+        if (conversationContext != null) cleanupStep("cancel conversation turn", conversationContext::cancelAssistantTurn);
+        Runnable cancelTts = activeTtsCanceller;
+        activeTtsCanceller = null;
+        if (cancelTts != null) cleanupStep("cancel TTS", cancelTts);
+        cleanupStep("finalize metrics", () -> {
+            VoiceTurnMetricsCollector collector = activeTurnCollector.get();
+            if (collector == null || collector.isFinalized()) return;
+            boolean normal = "USER_SILENCE".equals(reason) || "CLOSING_FLOW".equals(reason);
+            if (normal) collector.setSessionClosed(true);
+            VoiceMetricsRecord record = normal ? collector.completeSuccess()
+                    : reason.startsWith("stt_") ? collector.fail("STT", reason, "Speech recognition failed")
+                    : collector.cancel(reason);
+            finalizeAndRecord(collector, record);
+        });
+        if (audioOutput != null) {
+            cleanupStep("clear audio queue", () -> audioOutput.clearAudioQueue(Integer.MAX_VALUE));
+            if (closeTransport) {
+                if (message != null) cleanupStep("notify terminal failure", () -> audioOutput.sendError(reason, message));
+                cleanupStep("send close event", () -> audioOutput.sendControlMessage("{\"event\":\"close_session\"}"));
+                cleanupStep("close transport", audioOutput::closeSession);
             }
-            if (activeTtsCanceller != null) {
-                activeTtsCanceller.run();
-                activeTtsCanceller = null;
-            }
-            if (sttProvider != null) {
-                sttProvider.stopStream();
-            }
-            audioOutput.clearAudioQueue(utteranceCounter.get());
-            audioOutput.closeSession();
-            log.info("[SESSION] TERMINATED sessionId={} ts={}", sessionId, System.currentTimeMillis());
+        }
+        log.info("Voice session terminated session={} reason={}", sessionId, reason);
+    }
+
+    private void cleanupStep(String operation, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException error) {
+            log.warn("Voice cleanup failed session={} operation={} type={}",
+                    sessionId, operation, error.getClass().getSimpleName());
         }
     }
 
@@ -1207,10 +1172,6 @@ public class AgentRuntime {
     }
 
     public void onSessionClosed() {
-        VoiceTurnMetricsCollector collector = activeTurnCollector.get();
-        if (collector != null && !collector.isFinalized()) {
-            VoiceMetricsRecord rec = collector.cancel("SESSION_CLOSED");
-            finalizeAndRecord(collector, rec);
-        }
+        finishSession("SESSION_CLOSED", null, false);
     }
 }

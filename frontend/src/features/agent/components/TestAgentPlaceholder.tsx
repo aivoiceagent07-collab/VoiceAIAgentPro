@@ -46,12 +46,11 @@ const TestAgentPlaceholder: React.FC<TestAgentPlaceholderProps> = ({ agentId }) 
     client.onError = (code, message, recoverable) => {
       console.error(`Error: ${code} - ${message}`);
       setErrorMsg(`${code}: ${message}`);
-      if (code === "llm_failed") {
-        playerRef.current?.clear();
-        if (recoverable) return;
-        client.disconnect();
+      if (recoverable) {
+        if (code === "llm_failed") playerRef.current?.clear();
+        return;
       }
-      setConnectionState("error");
+      handleDisconnect();
     };
 
     client.onAudioEcho = (pcmData: ArrayBuffer) => {
@@ -81,11 +80,7 @@ const TestAgentPlaceholder: React.FC<TestAgentPlaceholderProps> = ({ agentId }) 
       }
     };
 
-    client.onDisconnected = () => {
-      setConnectionState("disconnected");
-      setSessionId(null);
-      handleStopRecording();
-    };
+    client.onDisconnected = handleDisconnect;
 
     clientRef.current = client;
     client.connect();
@@ -119,25 +114,28 @@ const TestAgentPlaceholder: React.FC<TestAgentPlaceholderProps> = ({ agentId }) 
       originalSendAudio(pcmData);
     };
 
-    recorderRef.current = new AudioRecorder(clientRef.current);
+    const recorder = new AudioRecorder(clientRef.current);
+    recorderRef.current = recorder;
     try {
-      await recorderRef.current.startRecording();
-      setIsRecording(true);
+      await recorder.startRecording();
+      if (recorderRef.current === recorder) setIsRecording(true);
     } catch (e) {
       setErrorMsg("Failed to access microphone.");
     }
   };
 
-  const handleStopRecording = () => {
+  const handleStopRecording = (sendTrailingSilence = true) => {
     if (recorderRef.current) {
-      recorderRef.current.stopRecording();
+      recorderRef.current.stopRecording(sendTrailingSilence);
       recorderRef.current = null;
     }
     setIsRecording(false);
   };
 
   const handleDisconnect = () => {
-    handleStopRecording();
+    setConnectionState("disconnected");
+    setSessionId(null);
+    handleStopRecording(false);
     if (playerRef.current) {
       playerRef.current.cleanup();
       playerRef.current = null;
@@ -170,7 +168,7 @@ const TestAgentPlaceholder: React.FC<TestAgentPlaceholderProps> = ({ agentId }) 
         <Button onClick={handleStartRecording} disabled={connectionState !== "session_started" || isRecording}>
           Start Recording
         </Button>
-        <Button onClick={handleStopRecording} disabled={!isRecording}>
+        <Button onClick={() => handleStopRecording()} disabled={!isRecording}>
           Stop Recording
         </Button>
         <Button variant="outline" onClick={handleDisconnect} disabled={connectionState === "disconnected"}>

@@ -4,6 +4,11 @@ import com.voiceai.contact.domain.realtime.provider.config.SttConfig;
 
 public interface StreamingSttProvider {
     void startStream(SttConfig config);
+    default java.util.concurrent.CompletableFuture<Void> connect(SttConfig config) {
+        startStream(config);
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
     void stopStream();
     void onAudioFrame(byte[] pcmData);
     

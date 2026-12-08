@@ -131,7 +131,7 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
     };
     
     client.onDisconnected = () => {
-       stopInteraction(true);
+       stopInteraction();
     };
 
     realtimeClientRef.current = client;
@@ -175,9 +175,17 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
           if (!audioRecorderRef.current) {
              audioRecorderRef.current = new AudioRecorder(client);
           }
-          await audioRecorderRef.current.startRecording();
-          
-          const stream = audioRecorderRef.current.getStream();
+          const recorder = audioRecorderRef.current;
+          try {
+              await recorder.startRecording();
+          } catch {
+              setErrorMsg("Failed to access microphone.");
+              setState("ERROR");
+              stopInteraction(true);
+              return;
+          }
+          if (audioRecorderRef.current !== recorder) return;
+          const stream = recorder.getStream();
           if (stream) {
               const audioContext = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
               audioContextRef.current = audioContext;
@@ -191,9 +199,7 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
           }
       };
       
-      const apiBase = import.meta.env.VITE_API_URL || `http://${window.location.host}`;
-      const wsUrl = apiBase.replace('http', 'ws') + '/ws/voice';
-      client.connect(wsUrl);
+      client.connect();
 
     } catch (e) {
         console.error("Initialization error:", e);
@@ -235,7 +241,7 @@ const VoiceDemoModal = ({ onClose }: VoiceDemoModalProps) => {
     }
     
     if (audioRecorderRef.current) {
-       audioRecorderRef.current.stopRecording();
+       audioRecorderRef.current.stopRecording(false);
        audioRecorderRef.current = null;
     }
     if (audioPlayerRef.current) {

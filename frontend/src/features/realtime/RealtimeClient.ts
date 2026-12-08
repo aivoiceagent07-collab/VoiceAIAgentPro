@@ -1,3 +1,8 @@
+export function voiceWebSocketUrl(location: Pick<Location, "protocol" | "host">): string {
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${scheme}//${location.host}/ws/voice`;
+}
+
 export class RealtimeClient {
     private ws: WebSocket | null = null;
     private sessionId: string | null = null;
@@ -11,19 +16,22 @@ export class RealtimeClient {
     public onTranscript?: (role: string, text: string) => void;
     public onClosingAudioComplete?: () => void;
 
-    public connect(url: string = `ws://${window.location.host}/ws/voice`): void {
+    public connect(url: string = voiceWebSocketUrl(window.location)): void {
         if (this.ws) {
             this.disconnect();
         }
 
-        this.ws = new WebSocket(url);
-        this.ws.binaryType = 'arraybuffer';
+        const socket = new WebSocket(url);
+        this.ws = socket;
+        socket.binaryType = 'arraybuffer';
 
-        this.ws.onopen = () => {
+        socket.onopen = () => {
+            if (this.ws !== socket) return;
             if (this.onConnected) this.onConnected();
         };
 
-        this.ws.onmessage = (event) => {
+        socket.onmessage = (event) => {
+            if (this.ws !== socket) return;
             if (typeof event.data === 'string') {
                 this.handleControlMessage(event.data);
             } else if (event.data instanceof ArrayBuffer) {
@@ -31,13 +39,14 @@ export class RealtimeClient {
             }
         };
 
-        this.ws.onerror = (e) => {
-            console.error("RealtimeClient WebSocket error", e);
+        socket.onerror = () => {
+            if (this.ws !== socket) return;
             if (this.onError) this.onError("transport_error", "WebSocket error occurred");
         };
 
-        this.ws.onclose = (event) => {
-            console.log(`[WS_LIFECYCLE] SOCKET_CLOSED code=${event.code} reason=${event.reason} wasClean=${event.wasClean}`);
+        socket.onclose = () => {
+            if (this.ws !== socket) return;
+            this.ws = null;
             this.sessionId = null;
             if (this.onDisconnected) this.onDisconnected();
         };
@@ -60,8 +69,8 @@ export class RealtimeClient {
                 if (this.onClosingAudioComplete) this.onClosingAudioComplete();
             } else if (msg.event === 'close_session') {
                 console.log("[WS_LIFECYCLE] RECEIVED close_session");
-                if (this.onDisconnected) this.onDisconnected();
                 this.disconnect();
+                this.onDisconnected?.();
             } else {
                 console.warn("Unknown control message event:", msg.event);
             }

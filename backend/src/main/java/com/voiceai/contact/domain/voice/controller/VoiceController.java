@@ -14,7 +14,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/voice")
-@CrossOrigin(origins = "*") // Allows calls from any frontend port like 5173
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name = "prototype.legacy-voice.enabled", havingValue = "true", matchIfMissing = true)
 public class VoiceController {
 
     private static final Logger log = LoggerFactory.getLogger(VoiceController.class);
@@ -41,9 +41,9 @@ public class VoiceController {
             return ResponseEntity.ok(response);
         } catch (Exception ex) {
             Map<String, String> errorResponse = new HashMap<>();
-            log.error("Error processing voice request", ex);
+            log.warn("Legacy voice request failed: {}", ex.getClass().getSimpleName());
             errorResponse.put("status", "error");
-            errorResponse.put("message", ex.getMessage() != null ? ex.getMessage() : ex.toString());
+            errorResponse.put("message", "Request could not be completed.");
             return ResponseEntity.status(500).body(errorResponse);
         }
     }

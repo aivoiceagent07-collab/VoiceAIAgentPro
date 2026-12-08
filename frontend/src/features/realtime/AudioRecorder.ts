@@ -4,6 +4,7 @@ export class AudioRecorder {
     private audioContext: AudioContext | null = null;
     private mediaStream: MediaStream | null = null;
     private workletNode: AudioWorkletNode | null = null;
+    private generation = 0;
     private sourceNode: MediaStreamAudioSourceNode | null = null;
     
     private realtimeClient: RealtimeClient;
@@ -22,9 +23,14 @@ export class AudioRecorder {
             return;
         }
 
+        const generation = ++this.generation;
         try {
-            // Request microphone access
-            this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (generation !== this.generation) {
+                stream.getTracks().forEach(track => track.stop());
+                return;
+            }
+            this.mediaStream = stream;
             
             // Note: We request 16000Hz, but some browsers may ignore it and provide hardware rate.
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -35,6 +41,7 @@ export class AudioRecorder {
             
             // Load the worklet
             await this.audioContext.audioWorklet.addModule('/audio-worklet-processor.js');
+            if (generation !== this.generation || !this.audioContext || !this.mediaStream) return;
 
             this.sourceNode = this.audioContext.createMediaStreamSource(this.mediaStream);
             
@@ -49,13 +56,14 @@ export class AudioRecorder {
             // We do NOT connect the workletNode to destination (speakers) to avoid local echo feedback
             
         } catch (e) {
-            console.error("Failed to start audio recording", e);
+            if (generation !== this.generation) return;
             this.stopRecording();
             throw e;
         }
     }
 
-    public stopRecording(): void {
+    public stopRecording(sendTrailingSilence = true): void {
+        this.generation++;
         if (this.workletNode) {
             this.workletNode.disconnect();
             this.workletNode = null;
@@ -66,7 +74,7 @@ export class AudioRecorder {
             try {
                 const silenceChunkSize = 4096;
                 const totalSilenceBytes = 48000;
-                for (let i = 0; i < totalSilenceBytes; i += silenceChunkSize) {
+                for (let i = 0; sendTrailingSilence && i < totalSilenceBytes; i += silenceChunkSize) {
                     const bytesToSend = Math.min(silenceChunkSize, totalSilenceBytes - i);
                     const silence = new ArrayBuffer(bytesToSend);
                     this.realtimeClient.sendAudio(silence);

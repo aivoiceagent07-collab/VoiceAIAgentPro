@@ -3,10 +3,12 @@ package com.voiceai.contact;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import com.voiceai.contact.hosting.RenderRuntime;
 import io.github.cdimascio.dotenv.Dotenv;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
+@org.springframework.boot.context.properties.EnableConfigurationProperties(com.voiceai.contact.domain.realtime.runtime.VoiceLimits.class)
 @SpringBootApplication
 public class ContactApplication {
 
@@ -34,7 +36,9 @@ public class ContactApplication {
             System.err.println("Could not load .env file manually, continuing with system env vars.");
         }
         
-        SpringApplication.run(ContactApplication.class, args);
+        SpringApplication application = new SpringApplication(ContactApplication.class);
+        application.addInitializers(new RenderRuntime());
+        application.run(args);
     }
 
 }

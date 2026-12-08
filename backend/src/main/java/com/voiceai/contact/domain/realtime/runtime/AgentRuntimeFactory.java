@@ -15,6 +15,7 @@ public class AgentRuntimeFactory {
     private final ObjectProvider<StreamingLlmProvider> llmProviderFactory;
     private final ObjectProvider<StreamingTtsProvider> ttsProviderFactory;
     private final ConversationSilenceConfig silenceConfig;
+    private final VoiceLimits voiceLimits;
     private final ObjectProvider<VoiceMetricsService> metricsServiceProvider;
 
     public AgentRuntimeFactory(
@@ -22,7 +23,7 @@ public class AgentRuntimeFactory {
             ObjectProvider<StreamingLlmProvider> llmProviderFactory,
             ObjectProvider<StreamingTtsProvider> ttsProviderFactory,
             ConversationSilenceConfig silenceConfig) {
-        this(sttProviderFactory, llmProviderFactory, ttsProviderFactory, silenceConfig, null);
+        this(sttProviderFactory, llmProviderFactory, ttsProviderFactory, silenceConfig, null, VoiceLimits.defaults());
     }
 
     @Autowired
@@ -31,11 +32,12 @@ public class AgentRuntimeFactory {
             ObjectProvider<StreamingLlmProvider> llmProviderFactory,
             ObjectProvider<StreamingTtsProvider> ttsProviderFactory,
             ConversationSilenceConfig silenceConfig,
-            ObjectProvider<VoiceMetricsService> metricsServiceProvider) {
+            ObjectProvider<VoiceMetricsService> metricsServiceProvider, VoiceLimits voiceLimits) {
         this.sttProviderFactory = sttProviderFactory;
         this.llmProviderFactory = llmProviderFactory;
         this.ttsProviderFactory = ttsProviderFactory;
         this.silenceConfig = silenceConfig;
+        this.voiceLimits = voiceLimits;
         this.metricsServiceProvider = metricsServiceProvider;
     }
 
@@ -47,7 +49,7 @@ public class AgentRuntimeFactory {
                 ttsProviderFactory,
                 new TurnController(),
                 silenceConfig,
-                metricsService
+                metricsService, voiceLimits
         );
     }
 }

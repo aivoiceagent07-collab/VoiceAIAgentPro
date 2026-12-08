@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import com.voiceai.contact.domain.realtime.runtime.RealtimeAudioOutput;
 import org.springframework.web.socket.BinaryMessage;
+import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -217,7 +218,7 @@ public class RealtimeSession implements RealtimeAudioOutput {
             log.warn("[Pipeline] AUDIO_OUT_INTERRUPTED sessionId={}", getSessionId());
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            log.error("[Pipeline] AUDIO_OUT_ERROR sessionId={} error={}", getSessionId(), e.getMessage());
+            log.error("[Pipeline] AUDIO_OUT_ERROR sessionId={} error={}", getSessionId(), e.getClass().getSimpleName());
         } finally {
             currentSendStartTime = 0;
         }
@@ -244,7 +245,7 @@ public class RealtimeSession implements RealtimeAudioOutput {
 
     @Override
     public void clearAudioQueue(int upToGeneration) {
-        int newMinValid = upToGeneration + 1;
+        int newMinValid = upToGeneration == Integer.MAX_VALUE ? Integer.MAX_VALUE : upToGeneration + 1;
         int current = minValidGeneration.get();
         while (newMinValid > current && !minValidGeneration.compareAndSet(current, newMinValid)) {
             current = minValidGeneration.get();
@@ -308,7 +309,7 @@ public class RealtimeSession implements RealtimeAudioOutput {
                 log.warn("[Pipeline] ERROR_OUT_INTERRUPTED sessionId={}", getSessionId());
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
-                log.error("[Pipeline] ERROR_OUT_ERROR sessionId={} error={}", getSessionId(), e.getMessage());
+                log.error("[Pipeline] ERROR_OUT_ERROR sessionId={} error={}", getSessionId(), e.getClass().getSimpleName());
                 closeSession();
             }
         }
@@ -317,7 +318,6 @@ public class RealtimeSession implements RealtimeAudioOutput {
     @Override
     public void sendControlMessage(String json) {
         if (!isClosing.get() && webSocketSession.isOpen()) {
-            log.info("[CONTROL_TRACE] SEND_START sessionId={} event={} thread={}", getSessionId(), json, Thread.currentThread().getName());
             try {
                 if (sendLock.tryLock(2, TimeUnit.SECONDS)) {
                     try {
@@ -325,51 +325,57 @@ public class RealtimeSession implements RealtimeAudioOutput {
                     } finally {
                         sendLock.unlock();
                     }
-                    log.info("[CONTROL_TRACE] SEND_SUCCESS sessionId={} event={}", getSessionId(), json);
                 } else {
-                    log.error("[CONTROL_TRACE] SEND_TIMEOUT sessionId={} event={}", getSessionId(), json);
+                    log.error("[CONTROL_TRACE] SEND_TIMEOUT sessionId={}", getSessionId());
                     closeSession();
                 }
             } catch (InterruptedException e) {
-                log.warn("[CONTROL_TRACE] SEND_INTERRUPTED sessionId={} event={}", getSessionId(), json);
+                log.warn("[CONTROL_TRACE] SEND_INTERRUPTED sessionId={}", getSessionId());
                 Thread.currentThread().interrupt();
             } catch (Exception e) {
-                log.error("[CONTROL_TRACE] SEND_ERROR sessionId={} event={} error={}", getSessionId(), json, e.getMessage(), e);
+                log.error("[CONTROL_TRACE] SEND_ERROR sessionId={} type={}", getSessionId(), e.getClass().getSimpleName());
                 closeSession();
             }
-        } else {
-            log.info("[CONTROL_TRACE] SEND_SKIPPED sessionId={} event={} isOpen={} isClosing={}", getSessionId(), json, webSocketSession.isOpen(), isClosing.get());
         }
+    }
+
+    private volatile Runnable release = () -> {};
+    private volatile java.util.concurrent.ScheduledFuture<?> deadline;
+
+    void onRelease(Runnable action) {
+        release = action;
+    }
+
+    void setDeadline(java.util.concurrent.ScheduledFuture<?> task) {
+        deadline = task;
+        if (isClosing.get()) task.cancel(false);
     }
 
     @Override
     public void closeSession() {
-        if (isClosing.compareAndSet(false, true)) {
-            log.info("[Pipeline] SESSION_CLOSE_INITIATED sessionId={}", getSessionId());
+        if (!isClosing.compareAndSet(false, true)) return;
+        try {
+            if (deadline != null) deadline.cancel(false);
             try {
-                // Close the WebSocket first so it sends a clean 1000 CloseStatus
-                // before we start interrupting threads which might be doing a blocking send
-                if (webSocketSession.isOpen()) {
-                    log.error("[INSTRUMENT_WS] Backend RealtimeSession closing WebSocket code=1000", new Exception("Stack Trace"));
-                    webSocketSession.close(org.springframework.web.socket.CloseStatus.NORMAL);
-                }
-
-                java.util.concurrent.CompletableFuture<Void> drainFuture = audioQueueDrainedFuture;
-                if (drainFuture != null) {
+                if (agentRuntime != null) agentRuntime.onSessionClosed();
+            } finally {
+                clearAudioQueue(Integer.MAX_VALUE);
+                var drain = audioQueueDrainedFuture;
+                if (drain != null) {
                     audioQueueDrainedFuture = null;
-                    drainFuture.completeExceptionally(new RuntimeException("Session closed before audio drained"));
+                    drain.completeExceptionally(new IllegalStateException("Session closed before audio drained"));
                 }
-
                 audioExecutor.shutdownNow();
-                log.info("[TTS_AUDIO_QUEUE] STOPPED sessionId={}", sessionId);
-                if (agentRuntime != null) {
-                    agentRuntime.interrupt();
-                }
-            } catch (Exception e) {
-                log.error("[Pipeline] SESSION_CLOSE_ERROR sessionId={} error={}", getSessionId(), e.getMessage());
+                if (webSocketSession.isOpen()) webSocketSession.close(CloseStatus.NORMAL);
             }
-        } else {
-            log.debug("[Pipeline] SESSION_ALREADY_CLOSING sessionId={}", getSessionId());
+        } catch (Exception error) {
+            log.warn("Voice transport cleanup failed session={} type={}", sessionId, error.getClass().getSimpleName());
+        } finally {
+            try {
+                logFinalForwardingSummary();
+            } finally {
+                release.run();
+            }
         }
     }
 
