@@ -5,7 +5,6 @@ import { Textarea } from "@/shared/components/ui/textarea";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import EnhancedInquiryForm from "@/features/contact/components/EnhancedInquiryForm";
-import VoiceDemoModal from "@/features/voice/components/VoiceDemoModal";
 import { sendContactEmail } from "@/features/contact/services/emailService";
 import { useNavigate } from "react-router-dom";
 
@@ -19,7 +18,6 @@ const Index = () => {
   });
 
   const [showEnhancedForm, setShowEnhancedForm] = useState(false);
-  const [showVoiceDemo, setShowVoiceDemo] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [contactEnabled, setContactEnabled] = useState(false);
 
@@ -436,10 +434,6 @@ const Index = () => {
 
       {contactEnabled && showEnhancedForm && (
         <EnhancedInquiryForm onClose={() => setShowEnhancedForm(false)} />
-      )}
-      
-      {showVoiceDemo && (
-        <VoiceDemoModal onClose={() => setShowVoiceDemo(false)} />
       )}
     </div>
   );
